@@ -1521,7 +1521,16 @@ def main():
                 # Drag left (-260 px) to frame female partner Sophie for screenshot.
                 # Re-open the paper so the stage is mounted; the loop above left us on paper 04.
                 enter_part(gpg, 1, test_id="02")
-                gpg.wait_for_timeout(300)
+                gpg.wait_for_selector("#speaking3dStage canvas", timeout=20000, polling=100)
+                # Software GL sometimes reports a zero-width canvas for the first frames.
+                for _ in range(40):
+                    gbox = gpg.evaluate(
+                        "() => { const c = document.querySelector('#speaking3dStage canvas'); if (!c) return null;"
+                        " const r = c.getBoundingClientRect(); return {x: r.x, y: r.y, width: r.width, height: r.height}; }"
+                    )
+                    if gbox and gbox["width"] > 100:
+                        break
+                    gpg.wait_for_timeout(250)
                 gbox = gpg.evaluate(
                     "() => { const c = document.querySelector('#speaking3dStage canvas'); if (!c) return null;"
                     " const r = c.getBoundingClientRect(); return {x: r.x, y: r.y, width: r.width, height: r.height}; }"
