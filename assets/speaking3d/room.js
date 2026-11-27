@@ -44,6 +44,8 @@ const CAM_YAW_OFFSET_PORTRAIT = 0.34;
 const FOV_PORTRAIT = 100;
 let CAM_BASE_YAW_OFFSET = CAM_YAW_OFFSET_LANDSCAPE;
 let lastPortrait = false;
+// Shadow map is baked once (see shadowMap.autoUpdate); setCast re-arms it.
+let castShadowDirty = false;
 
 // Camera poses matched to two-vs-two seating (Part 2 photo pair and Part 3 card keep HUD clearance)
 const CAM_POSES = {
@@ -3371,6 +3373,10 @@ function renderOnce(dtOverride) {
     }
   }
   const r0 = performance.now();
+  if (castShadowDirty && renderer.shadowMap.enabled) {
+    renderer.shadowMap.needsUpdate = true;
+    castShadowDirty = false;
+  }
   renderer.render(scene, camera);
   const rMs = performance.now() - r0;
   renderTimes[renderTimeIdx] = rMs;
@@ -4132,7 +4138,7 @@ function setCast(cast) {
     }
   });
   if (rebuilt && mounted && !lightboxOpen) {
-    if (webglRenderer && webglRenderer.shadowMap) webglRenderer.shadowMap.needsUpdate = true;
+    castShadowDirty = true;
     renderOnce(0);
     syncLoop();
   }
