@@ -5,8 +5,10 @@
 Run: cd tests && uv run --with playwright python test_speaking_3d_room.py
 """
 import json
+import math
 import os
 import sys
+from urllib.parse import urlparse
 
 from playwright.sync_api import sync_playwright
 
@@ -21,10 +23,10 @@ sys.path.insert(0, TESTS_DIR)
 from helpers import isolated_server, login_owner, OWNER_NAME  # noqa: E402
 
 EXPECTED_SEATS = {
-    "you": [0.18, 0.46, 0.82],
-    "partner": [-0.80, 0.46, 0.64],
+    "you": [0.22, 0.46, 1.06],
+    "partner": [-0.60, 0.46, 0.62],
     "examiner": [0.18, 0.46, -0.86],
-    "assessor": [-0.72, 0.46, -1.46],
+    "assessor": [-0.46, 0.46, -1.16],
 }
 
 
@@ -244,8 +246,102 @@ def assert_seats_and_figures(pg):
         got = seats[role]
         for axis in range(3):
             assert abs(got[axis] - exp[axis]) <= 0.02, f"Seat {role} axis {axis}: got {got}, expected {exp}"
-    assert abs(seats["assessor"][2] - seats["examiner"][2]) >= 0.55, seats
+    hip_dist = math.hypot(
+        seats["assessor"][0] - seats["examiner"][0],
+        seats["assessor"][2] - seats["examiner"][2],
+    )
+    assert hip_dist >= 0.45, f"Assessor/examiner hip spacing too tight ({hip_dist:.3f}m): {seats}"
     return stats, seats
+
+
+def wait_for_env_ready(pg, timeout=9000):
+    pg.wait_for_function(
+        "() => { const s = window.SPK3D && window.SPK3D.__debug.stats(); return s && s.envReady === true; }",
+        timeout=timeout,
+    )
+    pg.wait_for_timeout(120)
+
+
+def assert_rest_projections(pg, label):
+    proj = pg.evaluate(
+        """() => ({
+            partner: window.SPK3D.__debug.project('partner'),
+            examiner: window.SPK3D.__debug.project('examiner'),
+            assessor: window.SPK3D.__debug.project('assessor'),
+        })"""
+    )
+    for k in ("partner", "examiner", "assessor"):
+        assert proj[k] and proj[k]["visible"] is True, f"{label}: {k} not visible at rest: {proj}"
+    assert 0.02 <= proj["partner"]["x"] <= 0.30, f"{label}: partner x out of [0.02, 0.30]: {proj}"
+    assert proj["assessor"]["x"] < proj["examiner"]["x"] - 0.05, f"{label}: assessor/examiner order/separation: {proj}"
+    return proj
+
+
+def probe_room_third_color_buckets(pg):
+    """Count distinct quantised colour buckets in the upper third and bottom third of the 3D canvas."""
+    return pg.evaluate(
+        """() => new Promise((resolve, reject) => {
+            const c = document.querySelector('#speaking3dStage canvas');
+            if (!c) return resolve({ ok: false });
+            const url = c.toDataURL('image/png');
+            const img = new Image();
+            img.onload = () => {
+                const off = document.createElement('canvas');
+                off.width = img.width;
+                off.height = img.height;
+                const ctx = off.getContext('2d');
+                ctx.drawImage(img, 0, 0);
+                const w = off.width, h = off.height;
+                const sampleBand = (y0, y1) => {
+                    const data = ctx.getImageData(0, y0, w, Math.max(1, y1 - y0)).data;
+                    const buckets = new Set();
+                    for (let i = 0; i < data.length; i += 32) {
+                        const key = ((data[i] >> 5) << 6) | ((data[i + 1] >> 5) << 3) | (data[i + 2] >> 5);
+                        buckets.add(key);
+                    }
+                    return buckets.size;
+                };
+                resolve({
+                    ok: true,
+                    upperBuckets: sampleBand(0, Math.floor(h / 3)),
+                    bottomBuckets: sampleBand(Math.floor(h * 2 / 3), h),
+                });
+            };
+            img.onerror = () => reject(new Error('decode_failed'));
+            img.src = url;
+        })"""
+    )
+
+
+def attach_net_tracker(pg):
+    """Collect responses without blocking Playwright's event dispatcher; call sum_net_tracker() after load."""
+    tracker = {"responses": [], "external_hosts": []}
+
+    def on_resp(resp):
+        url = resp.url
+        u = urlparse(url)
+        if u.scheme in ("http", "https") and u.hostname not in ("127.0.0.1", "localhost"):
+            tracker["external_hosts"].append(url)
+        if "/assets/speaking3d/env/" in u.path:
+            tracker["responses"].append((u.path, resp))
+
+    pg.on("response", on_resp)
+    return tracker
+
+
+def sum_net_tracker(tracker):
+    total = 0
+    files = []
+    for path, resp in tracker["responses"]:
+        cl = resp.headers.get("content-length")
+        if cl and cl.isdigit():
+            nbytes = int(cl)
+        else:
+            sz = resp.request.sizes()
+            nbytes = int(sz.get("responseBodySize") or 0)
+        total += nbytes
+        files.append({"path": path, "bytes": nbytes, "status": resp.status})
+    return {"env_bytes": total, "env_files": files, "external_hosts": list(tracker["external_hosts"])}
 
 
 def measure_render_120_frames(pg):
@@ -461,12 +557,13 @@ def main():
         ctx.close()
 
         # =====================================================================
-        # 2. Desktop 1280x800, 3D on, Part 1: full-width, HUD, seats, look, mouth, gaze, perf
+        # 2. Desktop 1280x800, 3D on, Part 1: full-width, HUD, seats, photoreal, look, mouth, gaze, perf
         # =====================================================================
         dctx = browser.new_context(viewport={"width": 1280, "height": 800})
         dpg = dctx.new_page()
         d_errors = []
         dpg.on("pageerror", lambda e: d_errors.append(str(e)))
+        d_net = attach_net_tracker(dpg)
         dpg.add_init_script(
             "localStorage.setItem('b2first_user', %s);" % json.dumps(json.dumps(user))
         )
@@ -476,7 +573,7 @@ def main():
         dpg.wait_for_timeout(150)
 
         enter_part(dpg, 1)
-        dpg.wait_for_timeout(300)
+        wait_for_env_ready(dpg)
 
         m1280 = measure_hud_and_stage(dpg)
         assert m1280["canvasW"] >= 0.96 * m1280["iw"], f"Canvas not full width: {m1280}"
@@ -491,8 +588,26 @@ def main():
             assert m1280["interactive"][bid]["h"] >= 44, m1280["interactive"]
 
         stats1280, seats1280 = assert_seats_and_figures(dpg)
+        assert stats1280["tier"] == "desktop" and stats1280["envReady"] is True, stats1280
+        assert stats1280["drawCalls"] <= 110, f"Desktop draw calls over 110: {stats1280}"
+        assert stats1280["triangles"] <= 90000, f"Desktop triangles over 90k: {stats1280}"
+        assert stats1280["textures"] <= 14, f"Desktop textures over 14: {stats1280}"
+
+        props1280 = dpg.evaluate("() => window.SPK3D.__debug.props()")
+        assert props1280 and props1280["count"] >= 28 and isinstance(props1280["byName"], dict), props1280
+
+        d_net_summary = sum_net_tracker(d_net)
+        assert d_net_summary["external_hosts"] == [], f"External requests detected on desktop: {d_net_summary['external_hosts']}"
+        assert 0 < d_net_summary["env_bytes"] <= 8 * 1024 * 1024, f"Desktop env bytes out of budget: {d_net_summary}"
+
+        proj1280 = assert_rest_projections(dpg, "desktop_1280")
         probe = probe_canvas_variance(dpg)
         assert probe["ok"] and probe["variance"] > 0 and probe["uniqueColors"] > 1, probe
+
+        room_colors = probe_room_third_color_buckets(dpg)
+        assert room_colors["ok"], room_colors
+        assert room_colors["upperBuckets"] >= 4, f"Upper third lacks colour detail: {room_colors}"
+        assert room_colors["bottomBuckets"] >= 3, f"Bottom third lacks colour detail: {room_colors}"
 
         # Keyboard Tab order: mic -> skip -> toggle -> close
         tab_info = dpg.evaluate(
@@ -508,11 +623,39 @@ def main():
 
         full_1280_shot = os.path.join(OUT_DIR, "speaking3d_fullwidth_1280.png")
         dpg.screenshot(path=full_1280_shot)
+        photoreal_desktop_shot = os.path.join(OUT_DIR, "speaking3d_photoreal_desktop_1280.png")
+        dpg.screenshot(path=photoreal_desktop_shot)
 
-        # 2b. Look-around: asymmetric clamp [-1.25, +0.65], right drag, left drag (-260px toward partner), idle return
+        # Detail close-up screenshots: back wall (door, noticeboard, coat rack) & table dressing
         stage_box = dpg.locator("#speaking3dStage").bounding_box()
         sx = stage_box["x"] + stage_box["width"] * 0.50
         sy = stage_box["y"] + stage_box["height"] * 0.50
+
+        # Pan right + slightly up to frame back wall (door, whiteboard, clock, certificate, noticeboard, coat rack)
+        dpg.mouse.move(sx, sy)
+        dpg.mouse.down()
+        dpg.mouse.move(sx + 95, sy + 28, steps=10)
+        dpg.wait_for_timeout(120)
+        dpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_detail_back_1280.png"))
+        dpg.mouse.up()
+        dpg.wait_for_function(
+            "() => { const l = window.SPK3D.__debug.look(); return Math.abs(l.yaw) < 0.03 && !l.returning; }",
+            timeout=6000,
+        )
+
+        # Tilt down toward tabletop props (clipboard, name cards, glass, pencils, eraser, stopwatch, tissue box, recorder)
+        dpg.mouse.move(sx, sy)
+        dpg.mouse.down()
+        dpg.mouse.move(sx + 38, sy - 64, steps=10)
+        dpg.wait_for_timeout(120)
+        dpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_detail_table_1280.png"))
+        dpg.mouse.up()
+        dpg.wait_for_function(
+            "() => { const l = window.SPK3D.__debug.look(); return Math.abs(l.yaw) < 0.03 && !l.returning; }",
+            timeout=6000,
+        )
+
+        # 2b. Look-around: asymmetric clamp [-1.25, +0.65], right drag, left drag (-260px toward partner), idle return
         look_init = dpg.evaluate("() => window.SPK3D.__debug.look()")
         assert abs(look_init["yawMin"] - (-1.25)) < 1e-6 and abs(look_init["yawMax"] - 0.65) < 1e-6, look_init
 
@@ -586,81 +729,102 @@ def main():
         mouth_closed = dpg.evaluate("() => window.SPK3D.__debug.state('examiner')")
         assert mouth_closed["mouthOpen"] < 0.6, mouth_closed
 
-        # 2d. Gaze check: all four speaker transitions (>= 0.15 rad change, settle < 1 s),
-        # setSpeaking authoritative over setActiveRole, assessor stays head-down.
-        def wait_gaze(check_js, arg=None):
+        # 2d. Gaze matrix (Section 0): one assertion block per row, start <= 120 ms, settle (<0.08 rad / 150 ms) <= 0.9 s,
+        # verified against __debug.project bearing geometry.
+        def check_gaze_settle(role_name, start_yaw):
             t0 = dpg.evaluate("() => performance.now()")
-            dpg.wait_for_function(check_js, arg=arg, timeout=1000)
-            elapsed_ms = dpg.evaluate("(t) => performance.now() - t", arg=t0)
-            assert elapsed_ms < 1000, f"Gaze transition took {elapsed_ms}ms (>= 1s)"
-            return elapsed_ms
+            dpg.wait_for_function(
+                "([r, prev]) => Math.abs(window.SPK3D.__debug.state(r).headYaw - prev) >= 0.015",
+                arg=[role_name, start_yaw],
+                timeout=300,
+            )
+            start_ms = dpg.evaluate("(t) => performance.now() - t", arg=t0)
+            assert start_ms <= 120.0, f"{role_name} gaze did not start within 120 ms: {start_ms:.1f} ms"
+            # Wait until 750 ms total elapsed, then verify drift over next 150 ms is < 0.08 rad (settled within 0.9 s)
+            rem = max(0, 720 - int(start_ms))
+            dpg.wait_for_timeout(rem)
+            y_a = dpg.evaluate("(r) => window.SPK3D.__debug.state(r).headYaw", arg=role_name)
+            dpg.wait_for_timeout(150)
+            y_b = dpg.evaluate("(r) => window.SPK3D.__debug.state(r).headYaw", arg=role_name)
+            drift = abs(y_b - y_a)
+            assert drift < 0.08, f"{role_name} did not settle within 0.9 s (drift {drift:.3f} rad over 150 ms)"
+            return {"startMs": round(start_ms, 1), "drift150ms": round(drift, 4), "finalYaw": round(y_b, 4)}
 
-        # Baseline: candidate speaks ('you') -> examiner & partner both look at camera
-        dpg.evaluate("() => { window.SPK3D.setSpeaking(null, null); window.SPK3D.setActiveRole('you'); }")
-        dpg.wait_for_function(
-            "() => Math.abs(window.SPK3D.__debug.state('examiner').headYaw) < 0.12 && window.SPK3D.__debug.state('partner').headYaw < -0.90",
-            timeout=2000,
-        )
-        g_you_e = dpg.evaluate("() => window.SPK3D.__debug.state('examiner')")
-        g_you_p = dpg.evaluate("() => window.SPK3D.__debug.state('partner')")
-        g_you_a = dpg.evaluate("() => window.SPK3D.__debug.state('assessor')")
-        assert abs(g_you_e["headYaw"]) < 0.12, g_you_e
-        assert g_you_p["headYaw"] < -0.90, g_you_p
+        # Bearing geometry from rest projections: partner is left of examiner (proj.partner.x < proj.examiner.x).
+        # Examiner faces +Z (rotY=pi), so turning toward partner (-X, +Z) is a NEGATIVE local headYaw.
+        # Partner faces (-0.42 rad -> +X, -Z), so looking at examiner is near 0 rad and looking at candidate (+X, +Z) is NEGATIVE.
+        assert proj1280["partner"]["x"] < proj1280["examiner"]["x"], proj1280
 
-        # Transition 1: you -> examiner (partner turns from camera to examiner >= 0.15 rad, settles < 1 s)
-        dpg.evaluate("() => window.SPK3D.setActiveRole('examiner')")
-        t1_ms = wait_gaze(
-            "(prev) => window.SPK3D.__debug.state('partner').headYaw > -0.25 && Math.abs(window.SPK3D.__debug.state('partner').headYaw - prev) >= 0.15",
-            arg=g_you_p["headYaw"],
-        )
-        g_ex_p = dpg.evaluate("() => window.SPK3D.__debug.state('partner')")
-        g_ex_e = dpg.evaluate("() => window.SPK3D.__debug.state('examiner')")
-        assert abs(g_ex_p["headYaw"] - g_you_p["headYaw"]) >= 0.15, (g_you_p, g_ex_p)
-        assert abs(g_ex_e["headYaw"]) < 0.12, g_ex_e
+        # Row 3 (baseline): speakingRole = 'you' -> examiner looks at camera (~0), partner looks at camera (< -0.75), assessor head-down
+        dpg.evaluate("() => { window.SPK3D.setActiveRole('you'); window.SPK3D.setSpeaking('you', null); }")
+        dpg.wait_for_timeout(850)
+        r_you_e = dpg.evaluate("() => window.SPK3D.__debug.state('examiner')")
+        r_you_p = dpg.evaluate("() => window.SPK3D.__debug.state('partner')")
+        r_you_a = dpg.evaluate("() => window.SPK3D.__debug.state('assessor')")
+        assert abs(r_you_e["headYaw"]) < 0.14, f"Row 'you': examiner should look at camera: {r_you_e}"
+        assert r_you_p["headYaw"] < -0.75, f"Row 'you': partner should turn right toward candidate: {r_you_p}"
+        assert r_you_a["headPitch"] < 0, f"Row 'you': assessor should stay head down: {r_you_a}"
 
-        # Transition 2: examiner -> partner via setSpeaking (authoritative over activeRole='examiner')
-        dpg.evaluate(
-            """() => {
-                const fake = { frequencyBinCount: 64, getByteFrequencyData(a) { a.fill(140); } };
-                window.SPK3D.setSpeaking('partner', fake);
-            }"""
-        )
-        t2_ms = wait_gaze(
-            "([pe, pp]) => window.SPK3D.__debug.state('examiner').headYaw < -0.35 && window.SPK3D.__debug.state('partner').headYaw < -0.80 && Math.abs(window.SPK3D.__debug.state('examiner').headYaw - pe) >= 0.15 && Math.abs(window.SPK3D.__debug.state('partner').headYaw - pp) >= 0.15",
-            arg=[g_ex_e["headYaw"], g_ex_p["headYaw"]],
-        )
-        g_pa_e = dpg.evaluate("() => window.SPK3D.__debug.state('examiner')")
-        g_pa_p = dpg.evaluate("() => window.SPK3D.__debug.state('partner')")
-        assert abs(g_pa_e["headYaw"] - g_ex_e["headYaw"]) >= 0.15, (g_ex_e, g_pa_e)
-        assert abs(g_pa_p["headYaw"] - g_ex_p["headYaw"]) >= 0.15, (g_ex_p, g_pa_p)
-
-        # Transition 3: partner -> you (examiner turns back to camera >= 0.15 rad, settles < 1 s)
-        dpg.evaluate("() => { window.SPK3D.setSpeaking(null, null); window.SPK3D.setActiveRole('you'); }")
-        t3_ms = wait_gaze(
-            "(prev) => Math.abs(window.SPK3D.__debug.state('examiner').headYaw) < 0.15 && Math.abs(window.SPK3D.__debug.state('examiner').headYaw - prev) >= 0.15",
-            arg=g_pa_e["headYaw"],
-        )
-        g_you2_e = dpg.evaluate("() => window.SPK3D.__debug.state('examiner')")
-        assert abs(g_you2_e["headYaw"] - g_pa_e["headYaw"]) >= 0.15, (g_pa_e, g_you2_e)
-
-        # Transition 4: you -> examiner via setSpeaking overriding activeRole='you'
+        # Row 1: speakingRole = 'examiner' -> examiner looks at candidate, partner turns to examiner, assessor head-down
         dpg.evaluate(
             """() => {
                 const fake = { frequencyBinCount: 64, getByteFrequencyData(a) { a.fill(140); } };
                 window.SPK3D.setSpeaking('examiner', fake);
             }"""
         )
-        t4_ms = wait_gaze(
-            "(prev) => window.SPK3D.__debug.state('partner').headYaw > -0.25 && Math.abs(window.SPK3D.__debug.state('partner').headYaw - prev) >= 0.15",
-            arg=g_pa_p["headYaw"],
+        m_ex_p = check_gaze_settle("partner", r_you_p["headYaw"])
+        r_ex_e = dpg.evaluate("() => window.SPK3D.__debug.state('examiner')")
+        r_ex_p = dpg.evaluate("() => window.SPK3D.__debug.state('partner')")
+        r_ex_a = dpg.evaluate("() => window.SPK3D.__debug.state('assessor')")
+        assert abs(r_ex_e["headYaw"]) < 0.16, f"Row 'examiner': examiner should look at candidate: {r_ex_e}"
+        assert abs(r_ex_p["headYaw"]) < 0.25 and abs(r_ex_p["headYaw"] - r_you_p["headYaw"]) >= 0.40, (r_you_p, r_ex_p)
+        assert r_ex_a["headPitch"] < 0, r_ex_a
+
+        # Row 2: speakingRole = 'partner' -> examiner turns toward partner (negative yaw matching bearing), partner addresses examiner, assessor head-down
+        dpg.evaluate(
+            """() => {
+                const fake = { frequencyBinCount: 64, getByteFrequencyData(a) { a.fill(140); } };
+                window.SPK3D.setSpeaking('partner', fake);
+            }"""
         )
-        g_ex2_p = dpg.evaluate("() => window.SPK3D.__debug.state('partner')")
-        g_ex2_a = dpg.evaluate("() => window.SPK3D.__debug.state('assessor')")
-        assert abs(g_ex2_p["headYaw"] - g_pa_p["headYaw"]) >= 0.15, (g_pa_p, g_ex2_p)
-        assert g_you_a["headPitch"] < 0 and g_ex2_a["headPitch"] < 0, (g_you_a, g_ex2_a)
-        assert abs(g_ex2_a["headYaw"] - g_you_a["headYaw"]) <= 0.05, (g_you_a, g_ex2_a)
-        dpg.evaluate("() => window.SPK3D.setSpeaking(null, null)")
-        results["gaze_transitions_ms"] = [round(t1_ms, 1), round(t2_ms, 1), round(t3_ms, 1), round(t4_ms, 1)]
+        m_pa_e = check_gaze_settle("examiner", r_ex_e["headYaw"])
+        r_pa_e = dpg.evaluate("() => window.SPK3D.__debug.state('examiner')")
+        r_pa_p = dpg.evaluate("() => window.SPK3D.__debug.state('partner')")
+        r_pa_a = dpg.evaluate("() => window.SPK3D.__debug.state('assessor')")
+        assert r_pa_e["headYaw"] < -0.30, f"Row 'partner': examiner must turn toward partner (negative yaw): {r_pa_e}"
+        assert abs(r_pa_p["headYaw"]) < 0.25, f"Row 'partner': partner must address examiner: {r_pa_p}"
+        assert r_pa_a["headPitch"] < 0, r_pa_a
+
+        # Row 3 transition from 'partner' -> 'you': examiner returns to camera, partner turns to candidate
+        dpg.evaluate("() => window.SPK3D.setSpeaking('you', null)")
+        m_you_e = check_gaze_settle("examiner", r_pa_e["headYaw"])
+        r_you2_e = dpg.evaluate("() => window.SPK3D.__debug.state('examiner')")
+        r_you2_p = dpg.evaluate("() => window.SPK3D.__debug.state('partner')")
+        assert abs(r_you2_e["headYaw"]) < 0.16 and abs(r_you2_e["headYaw"] - r_pa_e["headYaw"]) >= 0.25, (r_pa_e, r_you2_e)
+        assert r_you2_p["headYaw"] < -0.75, r_you2_p
+
+        # Row 4: nobody speaking (speakingRole = null, activeRole only)
+        dpg.evaluate("() => { window.SPK3D.setSpeaking(null, null); window.SPK3D.setActiveRole('partner'); }")
+        dpg.wait_for_timeout(850)
+        r_idle_pa_e = dpg.evaluate("() => window.SPK3D.__debug.state('examiner')")
+        r_idle_pa_p = dpg.evaluate("() => window.SPK3D.__debug.state('partner')")
+        r_idle_a = dpg.evaluate("() => window.SPK3D.__debug.state('assessor')")
+        assert r_idle_pa_e["headYaw"] < -0.30, f"Row 'nobody'/activeRole=partner: examiner -> partner: {r_idle_pa_e}"
+        assert abs(r_idle_pa_p["headYaw"]) < 0.25, f"Row 'nobody'/activeRole=partner: partner -> examiner: {r_idle_pa_p}"
+        assert r_idle_a["headPitch"] < 0 and abs(r_idle_a["headYaw"] - r_you_a["headYaw"]) <= 0.05, (r_you_a, r_idle_a)
+
+        dpg.evaluate("() => window.SPK3D.setActiveRole('you')")
+        dpg.wait_for_timeout(850)
+        r_idle_you_e = dpg.evaluate("() => window.SPK3D.__debug.state('examiner')")
+        r_idle_you_p = dpg.evaluate("() => window.SPK3D.__debug.state('partner')")
+        assert abs(r_idle_you_e["headYaw"]) < 0.16, r_idle_you_e
+        assert r_idle_you_p["headYaw"] < -0.75, r_idle_you_p
+
+        results["gaze_matrix"] = {
+            "examiner_row_partner_settle": m_ex_p,
+            "partner_row_examiner_settle": m_pa_e,
+            "you_row_examiner_settle": m_you_e,
+        }
 
         # 2e. 120-frame render performance benchmark (desktop tier)
         perf_desktop = measure_render_120_frames(dpg)
@@ -691,6 +855,10 @@ def main():
             "hud": m1280,
             "stats": stats1280,
             "seats": seats1280,
+            "project": proj1280,
+            "propsCount": props1280["count"],
+            "envBytes": d_net_summary["env_bytes"],
+            "roomColors": room_colors,
             "look": {
                 "after_120px": look_120,
                 "clamped": look_clamped,
@@ -746,7 +914,7 @@ def main():
         ptctx.close()
 
         # =====================================================================
-        # 4. Phone portrait 390x844 (mobile tier + HUD + perf + screenshot)
+        # 4. Phone portrait 390x844 (mobile tier + HUD + photoreal + net + perf + screenshot)
         # =====================================================================
         mctx = browser.new_context(
             viewport={"width": 390, "height": 844},
@@ -756,6 +924,7 @@ def main():
         mpg = mctx.new_page()
         m_errors = []
         mpg.on("pageerror", lambda e: m_errors.append(str(e)))
+        m_net = attach_net_tracker(mpg)
         mpg.add_init_script(
             "localStorage.setItem('b2first_user', %s);" % json.dumps(json.dumps(user))
         )
@@ -763,7 +932,7 @@ def main():
         mpg.wait_for_timeout(200)
         mpg.evaluate("if (typeof hideOnboarding === 'function') hideOnboarding(); setLang('en');")
         enter_part(mpg, 1)
-        mpg.wait_for_timeout(250)
+        wait_for_env_ready(mpg)
 
         m390 = measure_hud_and_stage(mpg)
         stats390, _ = assert_seats_and_figures(mpg)
@@ -776,12 +945,31 @@ def main():
             assert m390["interactive"][bid]["h"] >= 44, m390["interactive"]
         assert m390["partGuideInDom"] and m390["interactive"]["speakingSkipBtn"]["exists"], m390
         assert stats390["mobile"] and not stats390["shadows"] and stats390["dpr"] <= 1.5, stats390
+        assert stats390["tier"] == "phone" and stats390["envReady"] is True, stats390
+        assert stats390["drawCalls"] <= 60, f"Phone draw calls over 60: {stats390}"
+        assert stats390["triangles"] <= 30000, f"Phone triangles over 30k: {stats390}"
+        assert stats390["textures"] <= 14, f"Phone textures over 14: {stats390}"
+
+        props390 = mpg.evaluate("() => window.SPK3D.__debug.props()")
+        assert props390 and props390["count"] >= 18, props390
+        m_net_summary = sum_net_tracker(m_net)
+        assert m_net_summary["external_hosts"] == [], f"External requests detected on phone: {m_net_summary['external_hosts']}"
+        assert 0 < m_net_summary["env_bytes"] <= 3 * 1024 * 1024, f"Phone env bytes out of budget: {m_net_summary}"
+        proj390 = assert_rest_projections(mpg, "phone_390")
 
         perf_phone = measure_render_120_frames(mpg)
         assert perf_phone["medianMs"] <= 22.0, f"Phone render over 22ms budget: {perf_phone}"
         mpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_hud_phone_390.png"))
+        mpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_photoreal_phone_390.png"))
         assert m_errors == [], f"Phone 390 errors: {m_errors}"
-        results["phone_390"] = {"hud": m390, "stats": stats390, "perf": perf_phone}
+        results["phone_390"] = {
+            "hud": m390,
+            "stats": stats390,
+            "project": proj390,
+            "propsCount": props390["count"],
+            "envBytes": m_net_summary["env_bytes"],
+            "perf": perf_phone,
+        }
         mctx.close()
 
         # =====================================================================
@@ -802,7 +990,7 @@ def main():
         lpg.wait_for_timeout(200)
         lpg.evaluate("if (typeof hideOnboarding === 'function') hideOnboarding(); setLang('en');")
         enter_part(lpg, 1)
-        lpg.wait_for_timeout(250)
+        wait_for_env_ready(lpg)
 
         m844 = measure_hud_and_stage(lpg)
         stats844, _ = assert_seats_and_figures(lpg)
@@ -820,6 +1008,7 @@ def main():
         assert len(active_roles) == 1 and active_roles[0]["w"] > 44, m844["roles"]
 
         lpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_hud_landscape_844.png"))
+        lpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_photoreal_landscape_844.png"))
         assert l_errors == [], f"Landscape 844 errors: {l_errors}"
         results["phone_844_landscape"] = {"hud": m844, "stats": stats844}
         lctx.close()
@@ -905,6 +1094,7 @@ def main():
         p2pg.wait_for_timeout(200)
         p2pg.evaluate("if (typeof hideOnboarding === 'function') hideOnboarding(); setLang('en');")
         enter_part(p2pg, 2)
+        wait_for_env_ready(p2pg)
 
         p2pg.wait_for_function(
             """() => {
@@ -945,6 +1135,7 @@ def main():
 
         part2_shot = os.path.join(OUT_DIR, "speaking3d_part2_1280.png")
         p2pg.screenshot(path=part2_shot)
+        p2pg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_photoreal_part2_1280.png"))
 
         # Performance with photo texture loaded (desktop)
         perf_desktop_photo = measure_render_120_frames(p2pg)
@@ -1226,8 +1417,8 @@ def main():
             })"""
         )
         assert rm_state["cam"]["moving"] is False, rm_state
-        assert abs(rm_state["cam"]["fov"] - 58.0) <= 0.5, f"Dolly should be skipped in reduced motion: {rm_state}"
-        assert abs(rm_state["cam"]["z"] - 0.94) <= 0.02, f"Camera moved in reduced motion: {rm_state}"
+        assert abs(rm_state["cam"]["fov"] - 68.0) <= 0.5, f"Dolly should be skipped in reduced motion: {rm_state}"
+        assert abs(rm_state["cam"]["z"] - 1.24) <= 0.02, f"Camera moved in reduced motion: {rm_state}"
         assert rm_state["props"]["liftM"] >= 0.08, f"Material did not lift 0.10m in reduced motion: {rm_state}"
         assert len(rm_state["bounds"]["photos"]) == 2 and rm_state["bounds"]["photos"][0]["width"] > 40, rm_state
         assert rm_errors == [], f"Reduced motion errors: {rm_errors}"
