@@ -2264,7 +2264,7 @@ function buildScene(mobile) {
   dir.target.position.set(0.15, 0.74, -0.25);
   if (shadows) {
     dir.castShadow = true;
-    dir.shadow.mapSize.set(2048, 2048);
+    dir.shadow.mapSize.set(1024, 1024);
     dir.shadow.camera.left = -2.8;
     dir.shadow.camera.right = 2.8;
     dir.shadow.camera.top = 2.6;
@@ -3795,6 +3795,10 @@ function mount(containerEl) {
   webglRenderer.shadowMap.enabled = !mobile;
   if (!mobile) {
     webglRenderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // The room is static: bake the shadow map once and only refresh it when the cast
+    // changes. This is the difference between ~1 fps and ~20 fps on software GL.
+    webglRenderer.shadowMap.autoUpdate = false;
+    webglRenderer.shadowMap.needsUpdate = true;
   }
 
   const canvas = webglRenderer.domElement;
@@ -4112,6 +4116,7 @@ function setCast(cast) {
     }
   });
   if (rebuilt && mounted && !lightboxOpen) {
+    if (webglRenderer && webglRenderer.shadowMap) webglRenderer.shadowMap.needsUpdate = true;
     renderOnce(0);
     syncLoop();
   }

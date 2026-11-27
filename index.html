@@ -1676,7 +1676,7 @@ body.speaking-open{overflow:hidden}
 }
 #speakingViewExam.is-3d .spk3-exam-body{
   position:relative;isolation:isolate;display:block;width:100%;padding:0;gap:0;
-  flex:0 0 auto;height:min(calc(100dvh - var(--spk3d-head-h)),75vw);min-height:0;
+  flex:0 0 auto;height:calc(100dvh - var(--spk3d-head-h));min-height:0;
 }
 #speakingViewExam.is-3d .spk3-desk,
 #speakingViewExam.is-3d .spk3-desk.is-3d{
@@ -1688,7 +1688,7 @@ body.speaking-open{overflow:hidden}
 }
 #speakingViewExam.is-3d .spk3-stage canvas{z-index:0}
 #speakingViewExam.is-3d.has-thumbs .spk3-exam-body{
-  height:min(calc(100dvh - var(--spk3d-head-h)),calc(75vw + 64px));
+  height:calc(100dvh - var(--spk3d-head-h));
 }
 #speakingViewExam.is-3d.has-thumbs .spk3-panel{
   bottom:64px;height:calc(100% - 64px);
