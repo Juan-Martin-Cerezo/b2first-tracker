@@ -36,7 +36,14 @@ const ENV_BASE_PATH = '/assets/speaking3d/env/';
 // Base yaw offset (positive Three.js Y rotation = left toward partner, matching -0.18 look yaw)
 // paired with camera z=1.24 so partner (-0.60, 0.46, 0.62) sits cleanly at x in [0.10, 0.22]
 // on both 1280x800 and 390x844 with zero chair-back or table clipping.
-const CAM_BASE_YAW_OFFSET = 0.18;
+// Portrait phones have a ~39° horizontal field of view, so the camera has to swing toward
+// the partner and widen the lens or the partner sits outside the frustum at rest.
+const PORTRAIT_ASPECT = 0.85;
+const CAM_YAW_OFFSET_LANDSCAPE = 0.18;
+const CAM_YAW_OFFSET_PORTRAIT = 0.34;
+const FOV_PORTRAIT = 100;
+let CAM_BASE_YAW_OFFSET = CAM_YAW_OFFSET_LANDSCAPE;
+let lastPortrait = false;
 
 // Camera poses matched to two-vs-two seating (Part 2 photo pair and Part 3 card keep HUD clearance)
 const CAM_POSES = {
@@ -248,6 +255,7 @@ function easeInOutCubic(t) {
 }
 
 function getBaseFov() {
+  if (lastPortrait) return FOV_PORTRAIT;
   return lastMobile ? FOV_MOBILE : FOV_DESKTOP;
 }
 
@@ -3423,6 +3431,14 @@ function updateSize() {
     return;
   }
   const mobile = isMobileViewport();
+  const portrait = (w / Math.max(1, h)) < PORTRAIT_ASPECT;
+  if (portrait !== lastPortrait) {
+    lastPortrait = portrait;
+    CAM_BASE_YAW_OFFSET = portrait ? CAM_YAW_OFFSET_PORTRAIT : CAM_YAW_OFFSET_LANDSCAPE;
+    if (dollyGoal === 'base' && dollyPhase === 'idle') {
+      camFov = getBaseFov();
+    }
+  }
   if (mobile !== lastMobile) {
     lastMobile = mobile;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobile ? 1.5 : 2));
