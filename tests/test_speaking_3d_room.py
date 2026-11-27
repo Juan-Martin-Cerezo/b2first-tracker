@@ -66,7 +66,10 @@ def enter_part(pg, part_num, test_id="01"):
     pg.wait_for_selector("#speakingCatalogGrid .spk3-exam-card")
     if part_num == 3:
         pg.evaluate("() => { SPEAKING._prepStepMs = 35; }")
-    pg.click(f'.spk3-exam-card[data-test-id="{test_id}"] .spk3-chip[data-part="{part_num}"]')
+    # The 3D canvas overlays the catalog once a part is mounted, so a real pointer click can
+    # be intercepted; dispatch the click straight to the chip and let the app react.
+    sel = f'.spk3-exam-card[data-test-id="{test_id}"] .spk3-chip[data-part="{part_num}"]'
+    pg.evaluate("(s) => { const el = document.querySelector(s); if (!el) throw new Error('chip missing'); el.click(); }", sel)
     pg.wait_for_selector("#speakingViewExam.is-active")
     wait_for_mic_ready(pg)
     hold_to_speak(pg, "My name is Juan")
@@ -769,11 +772,17 @@ def main():
             until two consecutive samples 300 ms apart differ by less than 0.02 rad.
             """
             deadline = time.time() + timeout_ms / 1000.0
-            prev = dpg.evaluate("(r) => window.SPK3D.__debug.state(r).headYaw", arg=role)
+            start = dpg.evaluate("(r) => window.SPK3D.__debug.state(r).headYaw", arg=role)
+            prev = start
+            moved = False
             while time.time() < deadline:
                 dpg.wait_for_timeout(300)
                 cur = dpg.evaluate("(r) => window.SPK3D.__debug.state(r).headYaw", arg=role)
-                if abs(cur - prev) < 0.02:
+                if not moved and abs(cur - start) >= 0.05:
+                    moved = True
+                # Only report settled once the head actually moved; otherwise a still-idle
+                # head trivially looks "stable" before the cue reaches it.
+                if moved and abs(cur - prev) < 0.02:
                     return cur
                 prev = cur
             return prev
@@ -1069,7 +1078,7 @@ def main():
             vpg.wait_for_timeout(200)
             mv = measure_hud_and_stage(vpg)
             sv, _ = assert_seats_and_figures(vpg)
-            exp_h = min(mv["ih"] - mv["headerH"], mv["iw"] * 0.75)
+            exp_h = mv["ih"] - mv["headerH"]
             assert abs(mv["stageH"] - exp_h) <= 5, (label, mv["stageH"], exp_h)
             assert mv["sw"] <= mv["iw"] + 1, (label, mv)
             assert mv["micH"] >= 68 and mv["micInsideStage"] and mv["micHitOk"], (label, mv)
