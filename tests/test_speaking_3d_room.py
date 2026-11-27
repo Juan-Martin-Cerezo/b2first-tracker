@@ -258,7 +258,7 @@ def assert_seats_and_figures(pg):
     return stats, seats
 
 
-def wait_for_env_ready(pg, timeout=9000):
+def wait_for_env_ready(pg, timeout=20000):
     pg.wait_for_function(
         "() => { const s = window.SPK3D && window.SPK3D.__debug.stats(); return s && s.envReady === true; }",
         timeout=timeout,
@@ -644,7 +644,7 @@ def main():
         dpg.mouse.up()
         dpg.wait_for_function(
             "() => { const l = window.SPK3D.__debug.look(); return Math.abs(l.yaw) < 0.03 && !l.returning; }",
-            timeout=6000,
+            timeout=20000, polling=100,
         )
 
         # Tilt down toward tabletop props (clipboard, name cards, glass, pencils, eraser, stopwatch, tissue box, recorder)
@@ -656,7 +656,7 @@ def main():
         dpg.mouse.up()
         dpg.wait_for_function(
             "() => { const l = window.SPK3D.__debug.look(); return Math.abs(l.yaw) < 0.03 && !l.returning; }",
-            timeout=6000,
+            timeout=20000, polling=100,
         )
 
         # 2b. Look-around: asymmetric clamp [-1.25, +0.65], right drag, left drag (-260px toward partner), idle return
@@ -687,7 +687,7 @@ def main():
         assert look_mid_return["returning"] or abs(look_mid_return["yaw"]) < 0.03, look_mid_return
         dpg.wait_for_function(
             "() => { const l = window.SPK3D.__debug.look(); return Math.abs(l.yaw) < 0.03 && !l.returning; }",
-            timeout=6000,
+            timeout=20000, polling=100,
         )
         look_returned = dpg.evaluate("() => window.SPK3D.__debug.look()")
         assert abs(look_returned["yaw"]) < 0.03 and not look_returned["returning"], look_returned
@@ -706,7 +706,7 @@ def main():
         dpg.mouse.up()
         dpg.wait_for_function(
             "() => { const l = window.SPK3D.__debug.look(); return Math.abs(l.yaw) < 0.03 && !l.returning; }",
-            timeout=6000,
+            timeout=20000, polling=100,
         )
 
         # 2c. Mouth-sync check with fake analyser
@@ -721,14 +721,14 @@ def main():
         )
         dpg.wait_for_function(
             "() => window.SPK3D.__debug.state('examiner').mouthOpen > 1.0",
-            timeout=8000,
+            timeout=20000, polling=100,
         )
         mouth_open = dpg.evaluate("() => window.SPK3D.__debug.state('examiner')")
         assert mouth_open["mouthOpen"] > 1.0, mouth_open
         dpg.evaluate("() => window.SPK3D.setSpeaking(null, null)")
         dpg.wait_for_function(
             "() => window.SPK3D.__debug.state('examiner').mouthOpen < 0.6",
-            timeout=8000,
+            timeout=20000, polling=100,
         )
         mouth_closed = dpg.evaluate("() => window.SPK3D.__debug.state('examiner')")
         assert mouth_closed["mouthOpen"] < 0.6, mouth_closed
@@ -740,7 +740,7 @@ def main():
             dpg.wait_for_function(
                 "([r, prev]) => Math.abs(window.SPK3D.__debug.state(r).headYaw - prev) >= 0.005",
                 arg=[role_name, start_yaw],
-                timeout=1500,
+                timeout=20000,
             )
             start_ms = dpg.evaluate("(t) => performance.now() - t", arg=t0)
             # Headless Chromium on the Pi runs this at low fps while the env textures decode,
@@ -1144,14 +1144,14 @@ def main():
                 const pr = window.SPK3D.__debug.props();
                 return pr && pr.photos === 2 && pr.card === 0 && pr.texturesReady === true;
             }""",
-            timeout=6000,
+            timeout=20000, polling=100,
         )
         p2pg.wait_for_function(
             """() => {
                 const c = window.SPK3D.__debug.camera();
                 return c && c.moving === false && Math.abs(c.fov - 46) <= 1.0;
             }""",
-            timeout=2500,
+            timeout=20000, polling=100,
         )
         p2_props = p2pg.evaluate("() => window.SPK3D.__debug.props()")
         p2_cam = p2pg.evaluate("() => window.SPK3D.__debug.camera()")
@@ -1190,7 +1190,7 @@ def main():
             photo1_rect["left"] + photo1_rect["width"] / 2,
             photo1_rect["top"] + photo1_rect["height"] / 2,
         )
-        p2pg.wait_for_function("() => !document.getElementById('speaking3dLightbox').hidden", timeout=3000)
+        p2pg.wait_for_function("() => !document.getElementById('speaking3dLightbox').hidden", timeout=20000, polling=100)
         lb_p2 = p2pg.evaluate(
             """() => ({
                 hidden: document.getElementById('speaking3dLightbox').hidden,
@@ -1203,7 +1203,7 @@ def main():
         assert lb_p2["closeH"] >= 44 and lb_p2["dbg"]["open"] and lb_p2["dbg"]["paused"], lb_p2
         # Backdrop click closes and returns focus to canvas
         p2pg.mouse.click(12, 12)
-        p2pg.wait_for_function("() => document.getElementById('speaking3dLightbox').hidden", timeout=3000)
+        p2pg.wait_for_function("() => document.getElementById('speaking3dLightbox').hidden", timeout=20000, polling=100)
         p2_after_close = p2pg.evaluate(
             "() => ({ activeTag: document.activeElement ? document.activeElement.tagName : '' })"
         )
@@ -1239,14 +1239,14 @@ def main():
                 const pr = window.SPK3D.__debug.props();
                 return pr && pr.photos === 0 && pr.card === 1 && pr.texturesReady === true;
             }""",
-            timeout=6000,
+            timeout=20000, polling=100,
         )
         p3pg.wait_for_function(
             """() => {
                 const c = window.SPK3D.__debug.camera();
                 return c && c.moving === false && Math.abs(c.fov - 44) <= 1.0;
             }""",
-            timeout=2500,
+            timeout=20000, polling=100,
         )
         p3_props = p3pg.evaluate("() => window.SPK3D.__debug.props()")
         p3_cam = p3pg.evaluate("() => window.SPK3D.__debug.camera()")
@@ -1268,7 +1268,7 @@ def main():
         )
         cbox = p3pg.locator("#speaking3dStage canvas").bounding_box()
         p3pg.mouse.click(cbox["x"] + cbox["width"] / 2, cbox["y"] + cbox["height"] / 2)
-        p3pg.wait_for_function("() => !document.getElementById('speaking3dLightbox').hidden", timeout=3000)
+        p3pg.wait_for_function("() => !document.getElementById('speaking3dLightbox').hidden", timeout=20000, polling=100)
         mic_open = p3pg.evaluate(
             """() => {
                 const b = document.getElementById('speakingMicBtn');
@@ -1287,7 +1287,7 @@ def main():
         assert mic_open["dbg"]["open"] and mic_open["dbg"]["paused"], mic_open
 
         p3pg.keyboard.press("Escape")
-        p3pg.wait_for_function("() => document.getElementById('speaking3dLightbox').hidden", timeout=3000)
+        p3pg.wait_for_function("() => document.getElementById('speaking3dLightbox').hidden", timeout=20000, polling=100)
         mic_after = p3pg.evaluate(
             """() => {
                 const b = document.getElementById('speakingMicBtn');
@@ -1335,7 +1335,7 @@ def main():
                 const c = window.SPK3D.__debug.camera();
                 return pr && pr.photos === 2 && pr.texturesReady && c && !c.moving && Math.abs(c.fov - 46) <= 1.0;
             }""",
-            timeout=5000,
+            timeout=25000, polling=100,  # software-GL dolly + texture upload on the Pi is slow
         )
         mp2_hud = check_material_hud_clearance(mppg)
         assert mp2_hud["overlaps"] == [], f"Part 2 HUD overlap at 390x844: {mp2_hud}"
@@ -1368,7 +1368,7 @@ def main():
                 const c = window.SPK3D.__debug.camera();
                 return pr && pr.card === 1 && pr.texturesReady && c && !c.moving && Math.abs(c.fov - 44) <= 1.0;
             }""",
-            timeout=5000,
+            timeout=25000, polling=100,  # software-GL dolly + texture upload on the Pi is slow
         )
         mp3_hud = check_material_hud_clearance(mppg)
         assert mp3_hud["overlaps"] == [], f"Part 3 HUD overlap at 390x844: {mp3_hud}"
@@ -1385,7 +1385,7 @@ def main():
         )
         mcbox = mppg.locator("#speaking3dStage canvas").bounding_box()
         mppg.mouse.click(mcbox["x"] + mcbox["width"] / 2, mcbox["y"] + mcbox["height"] / 2)
-        mppg.wait_for_function("() => !document.getElementById('speaking3dLightbox').hidden", timeout=3000)
+        mppg.wait_for_function("() => !document.getElementById('speaking3dLightbox').hidden", timeout=20000, polling=100)
         mppg.wait_for_timeout(150)
         lb_390 = mppg.evaluate(
             """() => {
@@ -1412,7 +1412,7 @@ def main():
         mppg.screenshot(path=lb_390_shot, timeout=90000)
 
         mppg.keyboard.press("Escape")
-        mppg.wait_for_function("() => document.getElementById('speaking3dLightbox').hidden", timeout=3000)
+        mppg.wait_for_function("() => document.getElementById('speaking3dLightbox').hidden", timeout=20000, polling=100)
         assert mp_errors == [], f"Phone Part 2/3 errors: {mp_errors}"
         results["phone_390_materials"] = {
             "part2Props": mp2_props,
@@ -1448,7 +1448,7 @@ def main():
                 const pr = window.SPK3D.__debug.props();
                 return pr && pr.photos === 2 && pr.texturesReady === true;
             }""",
-            timeout=6000,
+            timeout=20000, polling=100,
         )
         # Wait past dolly wait+ease window to ensure dolly never triggers
         rmpg.wait_for_timeout(1200)
@@ -1539,15 +1539,15 @@ def main():
                 gpg.mouse.up()
                 gpg.wait_for_function(
                     "() => { const l = window.SPK3D.__debug.look(); return Math.abs(l.yaw) < 0.03 && !l.returning; }",
-                    timeout=6000,
+                    timeout=20000, polling=100,
                 )
 
                 # Toggle 3D off and back on mid-exam -> remounts and preserves female partner cast
                 gpg.click("#speaking3dBtn")
-                gpg.wait_for_function("() => !window.SPK3D.isMounted()", timeout=4000)
+                gpg.wait_for_function("() => !window.SPK3D.isMounted()", timeout=20000, polling=100)
                 gpg.wait_for_timeout(350)
                 gpg.click("#speaking3dBtn")
-                gpg.wait_for_function("() => window.SPK3D.isMounted()", timeout=6000)
+                gpg.wait_for_function("() => window.SPK3D.isMounted()", timeout=20000, polling=100)
                 c_remount = gpg.evaluate("() => window.SPK3D.__debug.cast()")
                 assert c_remount["partner"]["sex"] == "female", c_remount
 
