@@ -13412,6 +13412,16 @@ const SPEAKING=(function(){
     revokeOwnPreviews();
     state.busy=false;
     state.isOpen=false;
+    // Reset the view machine: leaving it on 'exam' made the next open() skip the
+    // 3D material mount and left a stale .is-active behind.
+    state.view='chooser';
+    state.currentPart=0;
+    state.targetPart=0;
+    document.querySelectorAll('.spk3-view').forEach(v=>v.classList.remove('is-active'));
+    const chv=document.getElementById('speakingViewChooser');
+    if(chv)chv.classList.add('is-active');
+    const examv=document.getElementById('speakingViewExam');
+    if(examv){examv.classList.remove('is-3d','has-thumbs');}
     const ov=overlayEl();
     if(ov)ov.classList.remove('is-open');
     document.body.classList.remove('speaking-open');
