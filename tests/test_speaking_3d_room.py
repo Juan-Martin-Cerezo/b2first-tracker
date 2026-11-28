@@ -1360,7 +1360,7 @@ def main():
         mp2_props = mppg.evaluate("() => window.SPK3D.__debug.props()")
 
         # Now test Part 3 on phone 390x844 + readable lightbox screenshot
-        mppg.evaluate("() => document.querySelector('speakingCloseExamBtn').click()")
+        mppg.evaluate("() => document.querySelector('#speakingCloseExamBtn').click()")
         mppg.wait_for_timeout(150)
         enter_part(mppg, 3)
         # Poll by hand so a failure reports the actual state instead of a bare timeout.
@@ -1565,10 +1565,10 @@ def main():
                 )
 
                 # Toggle 3D off and back on mid-exam -> remounts and preserves female partner cast
-                gpg.evaluate("() => document.querySelector('speaking3dBtn').click()")
+                gpg.evaluate("() => document.querySelector('#speaking3dBtn').click()")
                 gpg.wait_for_function("() => !window.SPK3D.isMounted()", timeout=20000, polling=100)
                 gpg.wait_for_timeout(350)
-                gpg.evaluate("() => document.querySelector('speaking3dBtn').click()")
+                gpg.evaluate("() => document.querySelector('#speaking3dBtn').click()")
                 gpg.wait_for_function("() => window.SPK3D.isMounted()", timeout=20000, polling=100)
                 c_remount = gpg.evaluate("() => window.SPK3D.__debug.cast()")
                 assert c_remount["partner"]["sex"] == "female", c_remount
@@ -1580,7 +1580,7 @@ def main():
                 assert c_fem_ex["examiner"]["sex"] == "female" and c_fem_ex["visibleSexes"] == ["female"], c_fem_ex
                 gpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_female_examiner_1280.png"), timeout=90000)
 
-            gpg.evaluate("() => document.querySelector('speakingCloseExamBtn').click()")
+            gpg.evaluate("() => document.querySelector('#speakingCloseExamBtn').click()")
             gpg.wait_for_timeout(120)
 
         assert g_errors == [], f"Gender cast test errors: {g_errors}"
