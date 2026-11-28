@@ -472,7 +472,7 @@ def main():
 
     with sync_playwright() as p:
         browser = p.chromium.launch(
-            args=["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+            args=["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--disable-dev-shm-usage"]
         )
 
         # =====================================================================
