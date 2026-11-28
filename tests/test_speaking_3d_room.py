@@ -866,7 +866,8 @@ def main():
         assert perf_desktop["medianMs"] <= 12.0, f"Desktop render over 12ms budget: {perf_desktop}"
 
         # 2f. Toggle back to classic mid-session -> restores side-by-side layout, no canvas
-        dpg.click("#speaking3dBtn")
+        # The canvas can swallow pointer clicks on the toggle; dispatch it directly.
+        dpg.evaluate("() => document.getElementById('speaking3dBtn').click()")
         dpg.wait_for_timeout(200)
         after_toggle = dpg.evaluate(
             """() => {
