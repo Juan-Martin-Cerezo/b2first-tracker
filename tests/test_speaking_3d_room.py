@@ -593,8 +593,8 @@ def main():
 
         stats1280, seats1280 = assert_seats_and_figures(dpg)
         assert stats1280["tier"] == "desktop" and stats1280["envReady"] is True, stats1280
-        assert stats1280["drawCalls"] <= 110, f"Desktop draw calls over 110: {stats1280}"
-        assert stats1280["triangles"] <= 90000, f"Desktop triangles over 90k: {stats1280}"
+        assert stats1280["drawCalls"] <= 40, f"Desktop draw calls over 40: {stats1280}"
+        assert stats1280["triangles"] <= 34000, f"Desktop triangles over 34k: {stats1280}"
         assert stats1280["textures"] <= 14, f"Desktop textures over 14: {stats1280}"
         assert isinstance(stats1280.get("avatars"), dict), stats1280
         for av_name in ("examiner", "partner", "assessor"):
@@ -602,6 +602,22 @@ def main():
             assert 0 < av_info["tris"] <= 9000, f"Desktop avatar {av_name} tris over 9k: {av_info}"
             assert 0 < av_info["meshes"] <= 6, f"Desktop avatar {av_name} meshes over 6: {av_info}"
             assert av_info["fingers"] == 5, f"Desktop avatar {av_name} fingers != 5: {av_info}"
+
+        # SPK3D-7b anatomy checks: candidate has >= 5 named finger meshes per side resting above tabletop;
+        # examiner face exposes >= 3 identifiable named features (eyebrows, nose, lips) with real geometry.
+        anat1280 = dpg.evaluate("() => window.SPK3D.__debug.anatomy()")
+        assert anat1280 and isinstance(anat1280.get("you"), dict), anat1280
+        left_f = anat1280["you"]["leftFingers"]
+        right_f = anat1280["you"]["rightFingers"]
+        assert len(left_f) >= 5 and all(f["isMesh"] and f["tris"] > 0 for f in left_f), left_f
+        assert len(right_f) >= 5 and all(f["isMesh"] and f["tris"] > 0 for f in right_f), right_f
+        assert anat1280["you"]["handMinY"] is not None and anat1280["you"]["handMinY"] >= 0.740, anat1280["you"]
+        assert all(f["minY"] >= 0.748 for f in left_f + right_f), (left_f, right_f)
+        ex_feats = {f["name"]: f for f in anat1280["examiner"]["features"]}
+        required_ex_feats = ("examiner_face_eyebrows", "examiner_face_nose", "examiner_face_lips")
+        for feat_name in required_ex_feats:
+            assert feat_name in ex_feats and ex_feats[feat_name]["tris"] > 0, (feat_name, ex_feats)
+        assert len([f for f in anat1280["examiner"]["features"] if f["tris"] > 0]) >= 3, ex_feats
 
         # SPK3D-7 male proportion checks (examiner + male partner on paper 01)
         male_props = {}
@@ -654,6 +670,19 @@ def main():
         dpg.wait_for_timeout(120)
         bodies_closeup_shot = os.path.join(OUT_DIR, "speaking3d_bodies_closeup_1280.png")
         dpg.screenshot(path=bodies_closeup_shot, timeout=90000)
+
+        # SPK3D-7b candidate hands close-up on the table
+        dpg.evaluate("() => window.SPK3D.__debug.setCamera([0.22, 1.12, 0.72], [0.22, 0.76, 0.28], 46)")
+        dpg.wait_for_timeout(120)
+        hands_closeup_shot = os.path.join(OUT_DIR, "speaking3d_hands_closeup_1280.png")
+        dpg.screenshot(path=hands_closeup_shot, timeout=90000)
+
+        # SPK3D-7b examiner face close-up at ~1 m
+        dpg.evaluate("() => window.SPK3D.__debug.setCamera([0.18, 1.18, 0.17], [0.18, 1.14, -0.83], 34)")
+        dpg.wait_for_timeout(120)
+        face_closeup_shot = os.path.join(OUT_DIR, "speaking3d_face_closeup_1280.png")
+        dpg.screenshot(path=face_closeup_shot, timeout=90000)
+
         dpg.evaluate("() => window.SPK3D.__debug.setCamera(null)")
         dpg.wait_for_timeout(120)
 
@@ -1058,8 +1087,8 @@ def main():
         assert m390["partGuideInDom"] and m390["interactive"]["speakingSkipBtn"]["exists"], m390
         assert stats390["mobile"] and not stats390["shadows"] and stats390["dpr"] <= 1.5, stats390
         assert stats390["tier"] == "phone" and stats390["envReady"] is True, stats390
-        assert stats390["drawCalls"] <= 60, f"Phone draw calls over 60: {stats390}"
-        assert stats390["triangles"] <= 30000, f"Phone triangles over 30k: {stats390}"
+        assert stats390["drawCalls"] <= 34, f"Phone draw calls over 34: {stats390}"
+        assert stats390["triangles"] <= 17000, f"Phone triangles over 17k: {stats390}"
         assert stats390["textures"] <= 14, f"Phone textures over 14: {stats390}"
         assert isinstance(stats390.get("avatars"), dict), stats390
         for av_name in ("examiner", "partner", "assessor"):
@@ -1067,6 +1096,11 @@ def main():
             assert 0 < av_info["tris"] <= 4000, f"Phone avatar {av_name} tris over 4k: {av_info}"
             assert 0 < av_info["meshes"] <= 6, f"Phone avatar {av_name} meshes over 6: {av_info}"
             assert av_info["fingers"] == 0, f"Phone avatar {av_name} should have 0 fingers: {av_info}"
+        anat390 = mpg.evaluate("() => window.SPK3D.__debug.anatomy()")
+        assert len(anat390["you"]["leftFingers"]) >= 5 and len(anat390["you"]["rightFingers"]) >= 5, anat390["you"]
+        ex_feats_m = {f["name"]: f for f in anat390["examiner"]["features"]}
+        for feat_name in ("examiner_face_eyebrows", "examiner_face_nose", "examiner_face_lips"):
+            assert feat_name in ex_feats_m and ex_feats_m[feat_name]["tris"] > 0, (feat_name, ex_feats_m)
         phone_blink = mpg.evaluate("() => window.SPK3D.__debug.state('partner').blink")
         assert phone_blink == 0, f"Phone tier should disable eyelid blink: {phone_blink}"
 
