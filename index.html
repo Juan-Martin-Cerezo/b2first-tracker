@@ -13395,9 +13395,12 @@ const SPEAKING=(function(){
       const targetPart=(part===undefined||part===null)?0:Number(part);
       await startSession(isOwn?{ownTaskId:String(testId),part:targetPart}:{testId:String(testId),part:targetPart});
       // Closing and reopening back to back can race the teardown and leave the desk in
-      // classic mode even though 3D is wanted; retry the mount once after the dust settles.
-      if(typeof want3d==='function'&&want3d()&&!state.spk3dActive&&state.view==='exam'){
-        setTimeout(()=>{try{if(!state.spk3dActive)sync3dStage();}catch(e){}},250);
+      // classic mode even though 3D is wanted; re-run the stage sync twice once the
+      // session settles instead of trusting the first mount.
+      if(typeof want3d==='function'&&want3d()){
+        const resync=()=>{try{if(state.isOpen&&state.view==='exam')sync3dStage();}catch(e){}};
+        setTimeout(resync,250);
+        setTimeout(resync,900);
       }
       return;
     }

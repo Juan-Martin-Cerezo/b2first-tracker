@@ -3748,6 +3748,9 @@ function unmount() {
   disposeTextureCache();
   tableProps = null;
   if (renderer) {
+    // Reopening the exam creates a fresh renderer each time; without an explicit
+    // context loss the old GL contexts pile up and the browser refuses new ones.
+    try { renderer.forceContextLoss(); } catch (e) {}
     try { renderer.dispose(); } catch (e) {}
     renderer = null;
   }
