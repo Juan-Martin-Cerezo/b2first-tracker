@@ -1362,14 +1362,26 @@ def main():
         mppg.click("#speakingCloseExamBtn")
         mppg.wait_for_timeout(150)
         enter_part(mppg, 3)
-        mppg.wait_for_function(
-            """() => {
-                const pr = window.SPK3D.__debug.props();
-                const c = window.SPK3D.__debug.camera();
-                return pr && pr.card === 1 && pr.texturesReady && c && !c.moving && Math.abs(c.fov - 44) <= 1.0;
-            }""",
-            timeout=25000, polling=100,  # software-GL dolly + texture upload on the Pi is slow
-        )
+        # Poll by hand so a failure reports the actual state instead of a bare timeout.
+        p3_state = None
+        for _ in range(100):
+            p3_state = mppg.evaluate(
+                """() => {
+                    const pr = window.SPK3D.__debug.props();
+                    const c = window.SPK3D.__debug.camera();
+                    return {
+                        card: pr && pr.card, tex: pr && pr.texturesReady,
+                        fov: c && c.fov, moving: c && c.moving,
+                        lightbox: !!document.querySelector('.spk3d-lightbox'),
+                        paused: !!(window.SPK3D.__debug.paused && window.SPK3D.__debug.paused()),
+                    };
+                }"""
+            )
+            if p3_state["card"] == 1 and p3_state["tex"] and not p3_state["moving"] and abs(p3_state["fov"] - 44) <= 1.0:
+                break
+            mppg.wait_for_timeout(250)
+        assert p3_state["card"] == 1 and p3_state["tex"] and not p3_state["moving"] \
+            and abs(p3_state["fov"] - 44) <= 1.0, f"Part 3 phone dolly never settled: {p3_state}"
         mp3_hud = check_material_hud_clearance(mppg)
         assert mp3_hud["overlaps"] == [], f"Part 3 HUD overlap at 390x844: {mp3_hud}"
         mp3_thumbs = mppg.evaluate(
