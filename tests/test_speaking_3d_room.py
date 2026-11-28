@@ -1521,7 +1521,7 @@ def main():
                 # Drag left (-260 px) to frame female partner Sophie for screenshot.
                 # Re-open the paper so the stage is mounted; the loop above left us on paper 04.
                 enter_part(gpg, 1, test_id="02")
-                gpg.wait_for_selector("#speaking3dStage canvas", timeout=20000)
+                gpg.wait_for_selector("#speaking3dStage canvas", state="attached", timeout=20000)
                 # Software GL sometimes reports a zero-width canvas for the first frames.
                 for _ in range(40):
                     gbox = gpg.evaluate(
