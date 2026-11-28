@@ -596,6 +596,23 @@ def main():
         assert stats1280["drawCalls"] <= 110, f"Desktop draw calls over 110: {stats1280}"
         assert stats1280["triangles"] <= 90000, f"Desktop triangles over 90k: {stats1280}"
         assert stats1280["textures"] <= 14, f"Desktop textures over 14: {stats1280}"
+        assert isinstance(stats1280.get("avatars"), dict), stats1280
+        for av_name in ("examiner", "partner", "assessor"):
+            av_info = stats1280["avatars"][av_name]
+            assert 0 < av_info["tris"] <= 9000, f"Desktop avatar {av_name} tris over 9k: {av_info}"
+            assert 0 < av_info["meshes"] <= 6, f"Desktop avatar {av_name} meshes over 6: {av_info}"
+            assert av_info["fingers"] == 5, f"Desktop avatar {av_name} fingers != 5: {av_info}"
+
+        # SPK3D-7 male proportion checks (examiner + male partner on paper 01)
+        male_props = {}
+        for av_name in ("examiner", "partner"):
+            st = dpg.evaluate("(r) => window.SPK3D.__debug.state(r)", arg=av_name)
+            assert st["hips"] > 0.40 and st["shoulder"] > st["hips"] and st["headTop"] > st["shoulder"], (av_name, st)
+            assert st["shoulderWidth"] > st["hipWidth"], f"Male {av_name} shoulders not wider than hips: {st}"
+            head_ratio = st["headHeight"] / st["headTop"]
+            target_ratio = 1.0 / 7.5
+            assert abs(head_ratio - target_ratio) / target_ratio <= 0.15, (av_name, head_ratio, st)
+            male_props[av_name] = st
 
         props1280 = dpg.evaluate("() => window.SPK3D.__debug.props()")
         assert props1280 and props1280["count"] >= 28 and isinstance(props1280["byName"], dict), props1280
@@ -629,6 +646,55 @@ def main():
         dpg.screenshot(path=full_1280_shot, timeout=90000)
         photoreal_desktop_shot = os.path.join(OUT_DIR, "speaking3d_photoreal_desktop_1280.png")
         dpg.screenshot(path=photoreal_desktop_shot, timeout=90000)
+        bodies_desktop_shot = os.path.join(OUT_DIR, "speaking3d_bodies_desktop_1280.png")
+        dpg.screenshot(path=bodies_desktop_shot, timeout=90000)
+
+        # SPK3D-7 examiner closeup at 1.2 m (examiner sits at z=-0.86 -> camera at z=+0.34)
+        dpg.evaluate("() => window.SPK3D.__debug.setCamera([0.18, 1.15, 0.34], [0.18, 1.07, -0.86], 48)")
+        dpg.wait_for_timeout(120)
+        bodies_closeup_shot = os.path.join(OUT_DIR, "speaking3d_bodies_closeup_1280.png")
+        dpg.screenshot(path=bodies_closeup_shot, timeout=90000)
+        dpg.evaluate("() => window.SPK3D.__debug.setCamera(null)")
+        dpg.wait_for_timeout(120)
+
+        # SPK3D-7 blink check: sample partner blink over 6 s, assert 0 -> >=0.9 -> back to <0.1
+        blink_trace = dpg.evaluate(
+            """() => new Promise(resolve => {
+                const start = performance.now();
+                let sawZeroBefore = false;
+                let sawPeak = false;
+                let sawZeroAfter = false;
+                let maxBlink = 0;
+                let samples = 0;
+                function poll() {
+                    const st = window.SPK3D.__debug.state('partner');
+                    const b = st ? st.blink : 0;
+                    samples++;
+                    if (b > maxBlink) maxBlink = b;
+                    if (!sawPeak && b <= 0.05) sawZeroBefore = true;
+                    if (sawZeroBefore && b >= 0.9) sawPeak = true;
+                    if (sawPeak && b <= 0.05) sawZeroAfter = true;
+                    const elapsed = performance.now() - start;
+                    const limit = sawPeak ? 8500 : 6500;
+                    if (sawZeroAfter || elapsed >= limit) {
+                        resolve({
+                            sawZeroBefore,
+                            sawPeak,
+                            sawZeroAfter,
+                            maxBlink: Math.round(maxBlink * 10000) / 10000,
+                            samples,
+                            elapsedMs: Math.round(elapsed),
+                        });
+                        return;
+                    }
+                    requestAnimationFrame(poll);
+                }
+                requestAnimationFrame(poll);
+            })"""
+        )
+        assert blink_trace["sawZeroBefore"] and blink_trace["sawPeak"] and blink_trace["sawZeroAfter"], (
+            f"Partner did not complete a 0 -> >=0.9 -> 0 blink within 6 s: {blink_trace}"
+        )
 
         # Detail close-up screenshots: back wall (door, noticeboard, coat rack) & table dressing
         stage_box = dpg.locator("#speaking3dStage").bounding_box()
@@ -902,6 +968,8 @@ def main():
                 "returned": look_returned,
             },
             "perf": perf_desktop,
+            "maleProportions": male_props,
+            "blinkPartner": blink_trace,
             "after_toggle": after_toggle,
         }
         dctx.close()
@@ -993,6 +1061,14 @@ def main():
         assert stats390["drawCalls"] <= 60, f"Phone draw calls over 60: {stats390}"
         assert stats390["triangles"] <= 30000, f"Phone triangles over 30k: {stats390}"
         assert stats390["textures"] <= 14, f"Phone textures over 14: {stats390}"
+        assert isinstance(stats390.get("avatars"), dict), stats390
+        for av_name in ("examiner", "partner", "assessor"):
+            av_info = stats390["avatars"][av_name]
+            assert 0 < av_info["tris"] <= 4000, f"Phone avatar {av_name} tris over 4k: {av_info}"
+            assert 0 < av_info["meshes"] <= 6, f"Phone avatar {av_name} meshes over 6: {av_info}"
+            assert av_info["fingers"] == 0, f"Phone avatar {av_name} should have 0 fingers: {av_info}"
+        phone_blink = mpg.evaluate("() => window.SPK3D.__debug.state('partner').blink")
+        assert phone_blink == 0, f"Phone tier should disable eyelid blink: {phone_blink}"
 
         props390 = mpg.evaluate("() => window.SPK3D.__debug.props()")
         assert props390 and props390["count"] >= 18, props390
@@ -1005,6 +1081,7 @@ def main():
         assert perf_phone["medianMs"] <= 22.0, f"Phone render over 22ms budget: {perf_phone}"
         mpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_hud_phone_390.png"), timeout=90000)
         mpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_photoreal_phone_390.png"), timeout=90000)
+        mpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_bodies_phone_390.png"), timeout=90000)
         assert m_errors == [], f"Phone 390 errors: {m_errors}"
         results["phone_390"] = {
             "hud": m390,
@@ -1531,6 +1608,18 @@ def main():
                 results["cast_mesh_delta"] = {"before": before_m, "after": after_m}
 
             if pid == "02":
+                # SPK3D-7 female proportion + desktop budget checks on paper 02 (female partner Sophie)
+                fem_st = gpg.evaluate("() => window.SPK3D.__debug.state('partner')")
+                fem_stats = gpg.evaluate("() => window.SPK3D.__debug.stats().avatars.partner")
+                assert fem_st["sex"] == "female", fem_st
+                assert fem_st["hips"] > 0.40 and fem_st["shoulder"] > fem_st["hips"] and fem_st["headTop"] > fem_st["shoulder"], fem_st
+                hip_sh_diff = abs(fem_st["hipWidth"] - fem_st["shoulderWidth"]) / fem_st["shoulderWidth"]
+                assert hip_sh_diff <= 0.08, f"Female hips not within +-8% of shoulders: {fem_st}"
+                fem_head_ratio = fem_st["headHeight"] / fem_st["headTop"]
+                assert abs(fem_head_ratio - (1.0 / 7.5)) / (1.0 / 7.5) <= 0.15, (fem_head_ratio, fem_st)
+                assert 0 < fem_stats["tris"] <= 9000 and 0 < fem_stats["meshes"] <= 6 and fem_stats["fingers"] == 5, fem_stats
+                results["female_proportions"] = {"state": fem_st, "stats": fem_stats}
+
                 # Drag left (-260 px) to frame female partner Sophie for screenshot.
                 # Re-open the paper so the stage is mounted; the loop above left us on paper 04.
                 enter_part(gpg, 1, test_id="02")

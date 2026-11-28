@@ -19,12 +19,17 @@ const ASSESSOR_PITCH_GLANCE = -0.08;
 const ASSESSOR_YAW_BASE = -0.04;
 const ASSESSOR_CYCLE_S = 9.0;
 const ASSESSOR_GLANCE_S = 1.2;
-const MOUTH_BASE_SCALE = 0.25;
+const MOUTH_BASE_SCALE = 0.22;
 const MOUTH_SCALE_GAIN = 1.9;
-const MOUTH_BASE_Y = 0.072;
+const MOUTH_BASE_Y = 0.075;
 const MOUTH_DROP_Y = 0.008;
 const MOUTH_ATTACK_S = 0.06;
 const MOUTH_RELEASE_S = 0.13;
+const BLINK_MIN_S = 4.0;
+const BLINK_MAX_S = 5.0;
+const BLINK_HALF_S = 0.12;
+const EYELID_OPEN_X = 0.34;
+const EYELID_CLOSED_X = -0.38;
 const SILENCE_FLOOR = 4;
 const SILENCE_TIMEOUT_S = 0.4;
 const FOV_DESKTOP = 68;
@@ -107,6 +112,7 @@ const _vLocal = new THREE.Vector3();
 const _vCamDir = new THREE.Vector3();
 const _vProj = new THREE.Vector3();
 const _qInvTorso = new THREE.Quaternion();
+const _mHead = new THREE.Matrix4();
 const _frustum = new THREE.Frustum();
 const _projScreen = new THREE.Matrix4();
 const _box3 = new THREE.Box3();
@@ -157,6 +163,7 @@ let dollyToWeight = 0;
 let dollyWeight = 0;
 let dollyReturnLookYaw = 0;
 let dollyReturnLookPitch = 0;
+let debugCamOverride = null;
 
 // Reduced-motion material lift state
 let matLiftProgress = 0;
@@ -215,6 +222,7 @@ let suppressClickUntil = 0;
 const renderTimes = new Float64Array(120);
 let renderTimeIdx = 0;
 let renderTimeCount = 0;
+let renderFrameSeq = 0;
 
 let resizeObserver = null;
 let intersectionObserver = null;
@@ -408,6 +416,228 @@ function makeMatrix(px, py, pz, rx, ry, rz, sx, sy, sz) {
     new THREE.Vector3(sx === undefined ? 1 : sx, sy === undefined ? 1 : sy, sz === undefined ? 1 : sz)
   );
   return m;
+}
+
+function tintHex(hex, delta) {
+  const r = clamp(((hex >> 16) & 0xff) + delta, 0, 255);
+  const g = clamp(((hex >> 8) & 0xff) + delta, 0, 255);
+  const b = clamp((hex & 0xff) + delta, 0, 255);
+  return (r << 16) | (g << 8) | b;
+}
+
+// Pure-Three dynamic skin geometry merger (zero BufferGeometryUtils, zero bone DataTextures).
+// Merges body skin (torsoGroup space) + head skin + mouth skin (headGroup space) into ONE mesh,
+// keeping compact rest-pose buffers for the head/mouth vertices so head turns and mouth-sync
+// deform in place with zero GPU texture allocations.
+function mergeAvatarSkinGeometry(bodyItems, headItems, mouthItems, headPivotY) {
+  const ordered = [];
+  for (let i = 0; i < bodyItems.length; i++) ordered.push({ item: bodyItems[i], part: 0 });
+  for (let i = 0; i < headItems.length; i++) ordered.push({ item: headItems[i], part: 1 });
+  for (let i = 0; i < mouthItems.length; i++) ordered.push({ item: mouthItems[i], part: 2 });
+
+  let totalVerts = 0;
+  let totalIndices = 0;
+  const prepared = [];
+
+  for (let i = 0; i < ordered.length; i++) {
+    const item = ordered[i].item;
+    const part = ordered[i].part;
+    if (!item || !item.geo) continue;
+    const g = item.geo;
+    if (item.matrix) g.applyMatrix4(item.matrix);
+    if (!g.attributes.normal) g.computeVertexNormals();
+    const pos = g.attributes.position;
+    if (!pos || pos.count === 0) {
+      try { g.dispose(); } catch (e) {}
+      continue;
+    }
+    const idx = g.index;
+    const ic = idx ? idx.count : pos.count;
+    prepared.push({
+      geo: g,
+      part,
+      vCount: pos.count,
+      iCount: ic,
+      color: item.color !== undefined ? item.color : 0xffffff
+    });
+    totalVerts += pos.count;
+    totalIndices += ic;
+  }
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+  const colors = new Float32Array(totalVerts * 3);
+  const indices = totalVerts > 65535 ? new Uint32Array(totalIndices) : new Uint16Array(totalIndices);
+  const tmpCol = new THREE.Color();
+
+  let headStart = -1;
+  let headEnd = -1;
+  let mouthStart = -1;
+  let mouthEnd = -1;
+  let vOff = 0;
+  let iOff = 0;
+
+  for (let k = 0; k < prepared.length; k++) {
+    const entry = prepared[k];
+    const g = entry.geo;
+    const pos = g.attributes.position;
+    const nor = g.attributes.normal;
+    const uv = g.attributes.uv;
+    const idx = g.index;
+
+    if (entry.part === 1) {
+      if (headStart < 0) headStart = vOff;
+      headEnd = vOff + entry.vCount;
+    } else if (entry.part === 2) {
+      if (mouthStart < 0) mouthStart = vOff;
+      mouthEnd = vOff + entry.vCount;
+    }
+
+    const yAdd = entry.part === 0 ? 0 : headPivotY;
+    for (let v = 0; v < entry.vCount; v++) {
+      const p3 = (vOff + v) * 3;
+      positions[p3] = pos.getX(v);
+      positions[p3 + 1] = pos.getY(v) + yAdd;
+      positions[p3 + 2] = pos.getZ(v);
+      normals[p3] = nor.getX(v);
+      normals[p3 + 1] = nor.getY(v);
+      normals[p3 + 2] = nor.getZ(v);
+      const p2 = (vOff + v) * 2;
+      if (uv) {
+        uvs[p2] = uv.getX(v);
+        uvs[p2 + 1] = uv.getY(v);
+      }
+    }
+
+    tmpCol.setHex(entry.color);
+    for (let v = 0; v < entry.vCount; v++) {
+      const p3 = (vOff + v) * 3;
+      colors[p3] = tmpCol.r;
+      colors[p3 + 1] = tmpCol.g;
+      colors[p3 + 2] = tmpCol.b;
+    }
+
+    if (idx) {
+      for (let j = 0; j < entry.iCount; j++) {
+        indices[iOff + j] = idx.getX(j) + vOff;
+      }
+    } else {
+      for (let j = 0; j < entry.iCount; j++) {
+        indices[iOff + j] = vOff + j;
+      }
+    }
+
+    vOff += entry.vCount;
+    iOff += entry.iCount;
+    try { g.dispose(); } catch (e) {}
+  }
+
+  // Save compact rest-pose local coordinates (relative to headGroup pivot) for head + mouth vertices
+  const dynStart = headStart >= 0 ? headStart : mouthStart;
+  const dynEnd = mouthEnd >= 0 ? mouthEnd : headEnd;
+  const dynCount = dynStart >= 0 && dynEnd > dynStart ? (dynEnd - dynStart) : 0;
+  const restPos = new Float32Array(dynCount * 3);
+  const restNor = new Float32Array(dynCount * 3);
+  for (let v = 0; v < dynCount; v++) {
+    const src3 = (dynStart + v) * 3;
+    const dst3 = v * 3;
+    restPos[dst3] = positions[src3];
+    restPos[dst3 + 1] = positions[src3 + 1] - headPivotY;
+    restPos[dst3 + 2] = positions[src3 + 2];
+    restNor[dst3] = normals[src3];
+    restNor[dst3 + 1] = normals[src3 + 1];
+    restNor[dst3 + 2] = normals[src3 + 2];
+  }
+
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  out.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  out.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  out.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  out.setIndex(new THREE.BufferAttribute(indices, 1));
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+
+  return {
+    geo: out,
+    dynStart,
+    headStart,
+    headEnd,
+    mouthStart,
+    mouthEnd,
+    restPos,
+    restNor,
+    headPivotY
+  };
+}
+
+function updateAvatarSkinPose(ud, force) {
+  const rig = ud && ud.skinRig;
+  if (!rig || rig.dynStart < 0) return;
+  const rx = ud.head.rotation.x;
+  const ry = ud.head.rotation.y;
+  const rz = ud.head.rotation.z;
+  const ms = ud.mouth ? ud.mouth.scale.y : MOUTH_BASE_SCALE;
+  const myDrop = ud.mouth ? (ud.mouthBaseY - ud.mouth.position.y) : 0;
+
+  if (
+    !force &&
+    Math.abs(rx - rig.lastRx) < 1e-4 &&
+    Math.abs(ry - rig.lastRy) < 1e-4 &&
+    Math.abs(rz - rig.lastRz) < 1e-4 &&
+    Math.abs(ms - rig.lastMs) < 1e-4 &&
+    Math.abs(myDrop - rig.lastDrop) < 1e-4
+  ) {
+    return;
+  }
+  rig.lastRx = rx;
+  rig.lastRy = ry;
+  rig.lastRz = rz;
+  rig.lastMs = ms;
+  rig.lastDrop = myDrop;
+
+  _mHead.makeRotationFromEuler(ud.head.rotation);
+  const e = _mHead.elements;
+  const m00 = e[0], m01 = e[4], m02 = e[8];
+  const m10 = e[1], m11 = e[5], m12 = e[9];
+  const m20 = e[2], m21 = e[6], m22 = e[10];
+
+  const posArr = rig.geo.attributes.position.array;
+  const norArr = rig.geo.attributes.normal.array;
+  const restPos = rig.restPos;
+  const restNor = rig.restNor;
+  const pivY = rig.headPivotY;
+  const dynStart = rig.dynStart;
+  const mStart = rig.mouthStart;
+  const mEnd = rig.mouthEnd;
+  const mBaseY = ud.mouthBaseY;
+
+  const totalDyn = restPos.length / 3;
+  for (let i = 0; i < totalDyn; i++) {
+    const vIdx = dynStart + i;
+    const r3 = i * 3;
+    const p3 = vIdx * 3;
+    const lx = restPos[r3];
+    let ly = restPos[r3 + 1];
+    const lz = restPos[r3 + 2];
+    if (vIdx >= mStart && vIdx < mEnd) {
+      ly = mBaseY + (ly - mBaseY) * ms - myDrop;
+    }
+    posArr[p3] = m00 * lx + m01 * ly + m02 * lz;
+    posArr[p3 + 1] = m10 * lx + m11 * ly + m12 * lz + pivY;
+    posArr[p3 + 2] = m20 * lx + m21 * ly + m22 * lz;
+
+    const nx = restNor[r3];
+    const ny = restNor[r3 + 1];
+    const nz = restNor[r3 + 2];
+    norArr[p3] = m00 * nx + m01 * ny + m02 * nz;
+    norArr[p3 + 1] = m10 * nx + m11 * ny + m12 * nz;
+    norArr[p3 + 2] = m20 * nx + m21 * ny + m22 * nz;
+  }
+
+  rig.geo.attributes.position.needsUpdate = true;
+  rig.geo.attributes.normal.needsUpdate = true;
 }
 
 // Minimal Radiance RGBE (.hdr) parser for vendored CC0 IBL (zero extra dependencies)
@@ -888,357 +1118,982 @@ function supported() {
   return cachedSupported;
 }
 
-function makeCapsuleBetween(p0, p1, radius, endTrim, radiusScale) {
-  const dir = new THREE.Vector3().subVectors(p1, p0);
-  const fullLen = Math.max(0.04, dir.length());
-  const trim = endTrim || 0;
-  const len = Math.max(0.03, fullLen - trim);
-  const unit = dir.clone().normalize();
-  const pEnd = p0.clone().addScaledVector(unit, len);
-  const mid = new THREE.Vector3().addVectors(p0, pEnd).multiplyScalar(0.5);
-  const quat = new THREE.Quaternion().setFromUnitVectors(
-    new THREE.Vector3(0, 1, 0),
-    unit
-  );
-  // Shared CapsuleGeometry(0.044, 0.2) has total unscaled height 0.288 along Y.
-  const scaleY = Math.max(0.25, len / 0.288);
-  const rScale = radiusScale || 1;
-  const m = new THREE.Matrix4();
-  m.compose(mid, quat, new THREE.Vector3(rScale, scaleY, rScale));
-  return m;
-}
-
-// Four-finger stylized hand merged into one compact BufferGeometry (+0 draw calls per avatar)
-function createStylizedHandGeometry() {
-  const parts = [];
-  parts.push({
-    geo: new THREE.BoxGeometry(0.068, 0.022, 0.066),
-    matrix: makeMatrix(0, 0, 0)
-  });
-  const fingerX = [-0.024, -0.008, 0.008, 0.024];
-  const fingerLen = [0.036, 0.044, 0.042, 0.032];
-  for (let i = 0; i < 4; i++) {
-    parts.push({
-      geo: new THREE.CapsuleGeometry(0.0068, fingerLen[i], 3, 5),
-      matrix: makeMatrix(fingerX[i], -0.001, -0.038 - fingerLen[i] * 0.42, Math.PI * 0.5, 0, 0)
-    });
+// Build a tapered capsule along Y centered at the origin with end radii rBottom (at -Y) and rTop (at +Y)
+function createTaperedCapsuleGeometry(rBottom, rTop, shaftLen, radialSegs, capSegs) {
+  const half = Math.max(0.005, shaftLen * 0.5);
+  const pts = [];
+  const cs = Math.max(2, capSegs || 3);
+  for (let i = 0; i <= cs; i++) {
+    const a = -Math.PI * 0.5 + (i / cs) * (Math.PI * 0.5);
+    pts.push(new THREE.Vector2(Math.max(0.0001, Math.cos(a) * rBottom), -half + Math.sin(a) * rBottom));
   }
-  parts.push({
-    geo: new THREE.CapsuleGeometry(0.0078, 0.026, 3, 5),
-    matrix: makeMatrix(0.038, -0.003, -0.012, Math.PI * 0.48, -0.55, 0)
-  });
-  return mergeGeometries(parts, false);
-}
-
-function createTorsoGeometry(sex) {
-  // Smooth tapered seated torso from hip (y=0) to collar (y=0.56).
-  // Male shoulder width ~0.38 m; female shoulder width ~0.34 m with +6% hip base and tailored waist.
-  const isFemale = sex === 'female';
-  const pts = isFemale
-    ? [
-        new THREE.Vector2(0.0, 0.0),
-        new THREE.Vector2(0.154, 0.01),
-        new THREE.Vector2(0.158, 0.09),
-        new THREE.Vector2(0.132, 0.21),
-        new THREE.Vector2(0.156, 0.35),
-        new THREE.Vector2(0.170, 0.45),
-        new THREE.Vector2(0.156, 0.51),
-        new THREE.Vector2(0.098, 0.545),
-        new THREE.Vector2(0.052, 0.56),
-        new THREE.Vector2(0.0, 0.56)
-      ]
-    : [
-        new THREE.Vector2(0.0, 0.0),
-        new THREE.Vector2(0.145, 0.01),
-        new THREE.Vector2(0.152, 0.14),
-        new THREE.Vector2(0.175, 0.34),
-        new THREE.Vector2(0.192, 0.45),
-        new THREE.Vector2(0.18, 0.51),
-        new THREE.Vector2(0.11, 0.545),
-        new THREE.Vector2(0.06, 0.56),
-        new THREE.Vector2(0.0, 0.56)
-      ];
-  const geo = new THREE.LatheGeometry(pts, 18);
-  geo.scale(1.0, 1.0, isFemale ? 0.57 : 0.58);
+  for (let i = 0; i <= cs; i++) {
+    const a = (i / cs) * (Math.PI * 0.5);
+    pts.push(new THREE.Vector2(Math.max(0.0001, Math.cos(a) * rTop), half + Math.sin(a) * rTop));
+  }
+  const geo = new THREE.LatheGeometry(pts, radialSegs || 10);
   geo.computeVertexNormals();
   return geo;
 }
 
-// Avatars intentionally stay stylized: photoreal human faces require licensed rigged scans
-// that we do not ship, and runtime asset downloads are forbidden. Only materials and light
-// geometric details (sheen skin, specular hair, sclera/iris/pupil eyes, capsule hands) are refined.
-function buildAvatar(cfg, sharedGeos, shadows) {
+function makeLimbSegment(p0, p1, rStart, rEnd, radialSegs, capSegs, endTrim) {
+  const dir = new THREE.Vector3().subVectors(p1, p0);
+  const fullLen = Math.max(0.03, dir.length());
+  const trim = endTrim || 0;
+  const len = Math.max(0.025, fullLen - trim);
+  const unit = dir.clone().normalize();
+  const pEnd = p0.clone().addScaledVector(unit, len);
+  const mid = new THREE.Vector3().addVectors(p0, pEnd).multiplyScalar(0.5);
+  const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), unit);
+  const shaft = Math.max(0.01, len - (rStart + rEnd) * 0.45);
+  const geo = createTaperedCapsuleGeometry(rStart, rEnd, shaft, radialSegs, capSegs);
+  const matrix = new THREE.Matrix4().compose(mid, quat, new THREE.Vector3(1, 1, 1));
+  return { geo, matrix, endPos: pEnd, unit };
+}
+
+// Append a procedural hand into targetItems:
+// - desktop: palm box + 5 fingers x 2 phalanges (explicitly mirrored without negative scale)
+// - phone: simplified mitten hand (palm + finger blade + thumb nub, 0 individual fingers)
+function appendHandItems(targetItems, side, palmPos, yawRad, scale, desktop, skinHex, boneIndex) {
+  const baseM = makeMatrix(palmPos.x, palmPos.y, palmPos.z, 0, yawRad, 0);
+  const loc = (px, py, pz, rx, ry, rz, sx, sy, sz) =>
+    new THREE.Matrix4().multiplyMatrices(
+      baseM,
+      makeMatrix(px * scale, py * scale, pz * scale, rx || 0, ry || 0, rz || 0, sx, sy, sz)
+    );
+  const shadeHex = tintHex(skinHex, -8);
+
+  // Palm box + subtle thenar eminence on inner thumb side (-side * X)
+  targetItems.push({
+    geo: new THREE.BoxGeometry(0.068 * scale, 0.019 * scale, 0.066 * scale),
+    matrix: loc(0, 0, 0),
+    color: skinHex,
+    bone: boneIndex
+  });
+
+  if (!desktop) {
+    // Mitten hand for phone tier: sloped finger mitten + thumb nub (0 fingers)
+    targetItems.push(
+      {
+        geo: new THREE.BoxGeometry(0.062 * scale, 0.015 * scale, 0.048 * scale),
+        matrix: loc(0, -0.004, -0.052, 0.28, 0, 0),
+        color: skinHex,
+        bone: boneIndex
+      },
+      {
+        geo: new THREE.BoxGeometry(0.018 * scale, 0.014 * scale, 0.032 * scale),
+        matrix: loc(-side * 0.036, -0.003, -0.016, 0.14, side * 0.45, 0),
+        color: shadeHex,
+        bone: boneIndex
+      }
+    );
+    return;
+  }
+
+  targetItems.push({
+    geo: new THREE.SphereGeometry(0.014 * scale, 6, 5),
+    matrix: loc(-side * 0.022, -0.003, 0.004, 0, 0, 0, 1.0, 0.72, 1.35),
+    color: shadeHex,
+    bone: boneIndex
+  });
+
+  // 4 fingers (index -> pinky from inner to outer), 2 phalanges each, softly curved
+  const fingerSpec = [
+    { x: -side * 0.024, r1: 0.0060, l1: 0.024, r2: 0.0052, l2: 0.018, z0: -0.032 },
+    { x: -side * 0.008, r1: 0.0063, l1: 0.028, r2: 0.0054, l2: 0.021, z0: -0.034 },
+    { x: side * 0.008, r1: 0.0059, l1: 0.026, r2: 0.0051, l2: 0.019, z0: -0.033 },
+    { x: side * 0.023, r1: 0.0052, l1: 0.019, r2: 0.0045, l2: 0.015, z0: -0.029 }
+  ];
+  for (let i = 0; i < fingerSpec.length; i++) {
+    const f = fingerSpec[i];
+    const p1Len = f.l1 + f.r1 * 1.4;
+    const a1 = 0.22;
+    const z1 = f.z0 - Math.cos(a1) * (p1Len * 0.5);
+    const y1 = -0.001 - Math.sin(a1) * (p1Len * 0.5);
+    targetItems.push({
+      geo: new THREE.CapsuleGeometry(f.r1 * scale, f.l1 * scale, 1, 5),
+      matrix: loc(f.x, y1, z1, Math.PI * 0.5 - a1, 0, 0),
+      color: skinHex,
+      bone: boneIndex
+    });
+
+    const knuckleZ = f.z0 - Math.cos(a1) * p1Len;
+    const knuckleY = -0.001 - Math.sin(a1) * p1Len;
+    const p2Len = f.l2 + f.r2 * 1.4;
+    const a2 = 0.48;
+    const z2 = knuckleZ - Math.cos(a2) * (p2Len * 0.46);
+    const y2 = knuckleY - Math.sin(a2) * (p2Len * 0.46);
+    targetItems.push({
+      geo: new THREE.CapsuleGeometry(f.r2 * scale, f.l2 * scale, 1, 5),
+      matrix: loc(f.x, y2, z2, Math.PI * 0.5 - a2, 0, 0),
+      color: shadeHex,
+      bone: boneIndex
+    });
+  }
+
+  // 5th finger: thumb (2 phalanges) emerging from inner side of palm (-side * X)
+  const t1Len = 0.020 + 0.0070 * 1.4;
+  const thumbYaw1 = side * 0.62;
+  const t1x = -side * 0.032 - side * Math.sin(0.62) * (t1Len * 0.45);
+  const t1z = -0.004 - Math.cos(0.62) * (t1Len * 0.45);
+  targetItems.push({
+    geo: new THREE.CapsuleGeometry(0.0070 * scale, 0.020 * scale, 1, 5),
+    matrix: loc(t1x, -0.003, t1z, Math.PI * 0.5 - 0.14, thumbYaw1, 0),
+    color: skinHex,
+    bone: boneIndex
+  });
+
+  const tKnX = -side * 0.032 - side * Math.sin(0.62) * t1Len;
+  const tKnZ = -0.004 - Math.cos(0.62) * t1Len;
+  const t2Len = 0.016 + 0.0061 * 1.4;
+  const thumbYaw2 = side * 0.34;
+  const t2x = tKnX - side * Math.sin(0.34) * (t2Len * 0.45);
+  const t2z = tKnZ - Math.cos(0.34) * (t2Len * 0.45);
+  targetItems.push({
+    geo: new THREE.CapsuleGeometry(0.0061 * scale, 0.016 * scale, 1, 5),
+    matrix: loc(t2x, -0.007, t2z, Math.PI * 0.5 - 0.24, thumbYaw2, 0),
+    color: shadeHex,
+    bone: boneIndex
+  });
+}
+
+// 12-point LatheGeometry torso: chest > waist (0.72 of chest), hips at 0.95 of chest
+function createTorsoGeometry(sex, desktop) {
+  const isFemale = sex === 'female';
+  const chestR = isFemale ? 0.168 : 0.180;
+  const waistR = chestR * 0.72;
+  const hipR = chestR * 0.95;
+  const topY = isFemale ? 0.525 : 0.545;
+  const pts = isFemale
+    ? [
+        new THREE.Vector2(0.0, 0.0),
+        new THREE.Vector2(hipR * 0.94, 0.018),
+        new THREE.Vector2(hipR, 0.075),
+        new THREE.Vector2(hipR * 0.87, 0.148),
+        new THREE.Vector2(waistR, 0.218),
+        new THREE.Vector2(chestR * 0.85, 0.295),
+        new THREE.Vector2(chestR, 0.372),
+        new THREE.Vector2(chestR * 0.96, 0.432),
+        new THREE.Vector2(chestR * 0.90, 0.478),
+        new THREE.Vector2(chestR * 0.64, 0.508),
+        new THREE.Vector2(0.055, topY),
+        new THREE.Vector2(0.0, topY)
+      ]
+    : [
+        new THREE.Vector2(0.0, 0.0),
+        new THREE.Vector2(hipR * 0.93, 0.018),
+        new THREE.Vector2(hipR, 0.078),
+        new THREE.Vector2(hipR * 0.87, 0.152),
+        new THREE.Vector2(waistR, 0.225),
+        new THREE.Vector2(chestR * 0.84, 0.305),
+        new THREE.Vector2(chestR * 0.97, 0.382),
+        new THREE.Vector2(chestR, 0.445),
+        new THREE.Vector2(chestR * 1.02, 0.495),
+        new THREE.Vector2(chestR * 0.72, 0.528),
+        new THREE.Vector2(0.062, topY),
+        new THREE.Vector2(0.0, topY)
+      ];
+  const geo = new THREE.LatheGeometry(pts, desktop ? 18 : 12);
+  geo.scale(1.0, 1.0, isFemale ? 0.58 : 0.60);
+  geo.computeVertexNormals();
+  return { geo, chestR, waistR, hipR, topY };
+}
+
+// Procedural human-proportioned avatars merged by material (desktop <= 6 meshes, <= 9k tris; phone <= 4k tris).
+// Skin is a single 3-bone SkinnedMesh (torso/hands, head, mouth), clothing is one vertex-colored mesh,
+// hair is one mesh (+1 shoulder drape for female), eyes are 2 meshes (eyeballs + animated upper eyelids on desktop).
+function buildAvatar(cfg, sharedGeos, shadows, mobile) {
+  const desktop = !mobile;
   const sex = cfg.name === 'assessor' ? 'male' : normalizeSex(cfg.sex);
   const isFemale = sex === 'female';
   const clothColor = cfg.clothPalette ? (cfg.clothPalette[sex] || cfg.clothColor) : cfg.clothColor;
+  const trouserColor = cfg.trouserColor || (isFemale ? 0x2a2f3a : 0x252a33);
+  const shoeColor = cfg.shoeColor || 0x231d1a;
   const ownedGeos = [];
   const ownedMats = [];
 
   const root = new THREE.Group();
   root.name = cfg.name;
-  root.position.set(cfg.pos[0], cfg.pos[1], cfg.pos[2]);
-  root.rotation.y = cfg.rotY;
 
-  const skinMat = new THREE.MeshPhysicalMaterial({
-    color: cfg.skinColor,
-    roughness: 0.62,
-    metalness: 0.0,
-    sheen: 0.08,
-    sheenRoughness: 0.85,
-    sheenColor: new THREE.Color(0xffe6d4)
-  });
-  const clothMat = new THREE.MeshStandardMaterial({
-    color: clothColor,
-    roughness: 0.84,
-    metalness: 0.02
-  });
-  const hairMat = new THREE.MeshStandardMaterial({
-    color: cfg.hairColor,
-    roughness: 0.44,
-    metalness: 0.05
-  });
-  const scleraMat = new THREE.MeshStandardMaterial({
-    color: 0xf4f2ee,
-    roughness: 0.22,
-    metalness: 0.02
-  });
-  const irisMat = new THREE.MeshStandardMaterial({
-    color: cfg.irisColor || 0x4b3b2c,
-    roughness: 0.18,
-    metalness: 0.04
-  });
-  const pupilMat = new THREE.MeshStandardMaterial({
-    color: 0x111010,
-    roughness: 0.12,
-    metalness: 0.05
-  });
-  const browMat = new THREE.MeshStandardMaterial({
-    color: cfg.hairColor,
-    roughness: 0.88,
-    metalness: 0.0
-  });
-  const mouthMat = new THREE.MeshStandardMaterial({
-    color: 0x6b3a36,
-    roughness: 0.68,
-    metalness: 0.02
-  });
-  const mouthInnerMat = new THREE.MeshStandardMaterial({
-    color: 0x1e0e0e,
-    roughness: 0.96,
-    metalness: 0.0
-  });
-  ownedMats.push(skinMat, clothMat, hairMat, scleraMat, irisMat, pupilMat, browMat, mouthMat, mouthInnerMat);
-
-  // Breathing group (hips anchored at y=0, scales subtly along Y)
+  // Breathing & lean container; built at identity before world placement so skin bind pose is clean
   const torsoGroup = new THREE.Group();
   torsoGroup.name = cfg.name + '_torso';
-  if (cfg.leanX) {
-    torsoGroup.rotation.x = cfg.leanX;
-  }
   root.add(torsoGroup);
 
-  const torsoGeo = createTorsoGeometry(sex);
-  ownedGeos.push(torsoGeo);
-  const torsoMesh = new THREE.Mesh(torsoGeo, clothMat);
-  torsoMesh.castShadow = shadows;
-  torsoMesh.receiveShadow = shadows;
-  torsoGroup.add(torsoMesh);
+  const torsoInfo = createTorsoGeometry(sex, desktop);
+  const torsoTopY = torsoInfo.topY;
+  const shoulderLocalY = isFemale ? 0.478 : 0.495;
+  const headPivotY = isFemale ? 0.545 : 0.562;
+  const fScale = isFemale ? 0.945 : 1.0;
+  const mouthLocalY = MOUTH_BASE_Y * fScale;
+  const mouthLocalZ = -0.074 * fScale;
 
-  // Arms: 4 capsule segments in one InstancedMesh (upper L/R, lower L/R)
-  const armMesh = new THREE.InstancedMesh(sharedGeos.armSeg, clothMat, 4);
-  armMesh.castShadow = shadows;
-  armMesh.receiveShadow = shadows;
-  const pose = cfg.armPose;
-  const shScaleX = isFemale ? 0.88 : 1.0;
-  const armRadScale = isFemale ? 0.88 : 1.0;
-  const shL = new THREE.Vector3(pose.shL.x * shScaleX, pose.shL.y, pose.shL.z);
-  const shR = new THREE.Vector3(pose.shR.x * shScaleX, pose.shR.y, pose.shR.z);
-  armMesh.setMatrixAt(0, makeCapsuleBetween(shL, pose.elL, 0.04, 0, armRadScale));
-  armMesh.setMatrixAt(1, makeCapsuleBetween(pose.elL, pose.hdL, 0.036, 0.032, armRadScale));
-  armMesh.setMatrixAt(2, makeCapsuleBetween(shR, pose.elR, 0.04, 0, armRadScale));
-  armMesh.setMatrixAt(3, makeCapsuleBetween(pose.elR, pose.hdR, 0.036, 0.032, armRadScale));
-  armMesh.instanceMatrix.needsUpdate = true;
-  torsoGroup.add(armMesh);
-
-  // Stylized 4-finger capsule hands in one InstancedMesh
-  const handsMesh = new THREE.InstancedMesh(sharedGeos.hand, skinMat, 2);
-  handsMesh.castShadow = shadows;
-  handsMesh.receiveShadow = shadows;
-  const hm = new THREE.Matrix4();
-  const hs = isFemale ? 0.90 : 0.98;
-  hm.compose(pose.hdL, new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0.12, 0)), new THREE.Vector3(-hs, hs, hs));
-  handsMesh.setMatrixAt(0, hm);
-  hm.compose(pose.hdR, new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -0.12, 0)), new THREE.Vector3(hs, hs, hs));
-  handsMesh.setMatrixAt(1, hm);
-  handsMesh.instanceMatrix.needsUpdate = true;
-  torsoGroup.add(handsMesh);
-
-  // Neck (tucked cleanly into torso collar and head base with no seam)
-  const neckGeo = isFemale
-    ? new THREE.CylinderGeometry(0.041, 0.047, 0.11, 12)
-    : new THREE.CylinderGeometry(0.048, 0.054, 0.11, 12);
-  ownedGeos.push(neckGeo);
-  const neckMesh = new THREE.Mesh(neckGeo, skinMat);
-  neckMesh.position.set(0, 0.58, 0);
-  neckMesh.castShadow = shadows;
-  torsoGroup.add(neckMesh);
-
-  // Head group pivoted at neck top (y = 0.61) for gaze turns and nodding
+  // Plain hierarchy (zero SkinnedMesh bone DataTextures):
+  // torsoGroup holds clothMesh + single merged skinMesh (body + dynamic head/mouth)
+  // headGroup holds hairMesh (+ female shoulder drape), eyesGroup, eyelidPivot, mouthProxy
   const headGroup = new THREE.Group();
   headGroup.name = cfg.name + '_head';
-  headGroup.position.set(0, 0.61, 0);
+  headGroup.position.set(0, headPivotY, 0);
   headGroup.rotation.order = 'YXZ';
   torsoGroup.add(headGroup);
 
-  // Head + nose merged into one skin mesh to keep draw calls lean
-  const headScale = isFemale ? 0.95 : 1.0;
-  const headAndNoseGeo = mergeGeometries([
+  const mouthProxy = new THREE.Object3D();
+  mouthProxy.name = 'mouth';
+  mouthProxy.position.set(0, mouthLocalY, mouthLocalZ);
+  mouthProxy.scale.y = MOUTH_BASE_SCALE;
+  headGroup.add(mouthProxy);
+
+  // Materials (vertex-colored PBR, zero body textures)
+  const skinMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.60,
+    metalness: 0.0,
+    sheen: 0.10,
+    sheenRoughness: 0.82,
+    sheenColor: new THREE.Color(0xffe6d4)
+  });
+  const clothMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.84,
+    metalness: 0.03
+  });
+  const hairMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.46,
+    metalness: 0.05
+  });
+  const eyeMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.16,
+    metalness: 0.04
+  });
+  const lidMat = new THREE.MeshPhysicalMaterial({
+    color: tintHex(cfg.skinColor, -14),
+    roughness: 0.62,
+    metalness: 0.0,
+    sheen: 0.06,
+    sheenRoughness: 0.85,
+    sheenColor: new THREE.Color(0xffe6d4)
+  });
+  ownedMats.push(skinMat, clothMat, hairMat, eyeMat, lidMat);
+
+  // =========================================================================
+  // 1. CLOTHING MESH (shirt, collar, placket, 3 buttons, cuffs, arms, trousers, shoes)
+  // =========================================================================
+  const clothItems = [];
+  const shirtAccent = tintHex(clothColor, 16);
+  const shirtShade = tintHex(clothColor, -14);
+  const buttonColor = 0xe8e4dc;
+  const beltColor = 0x1e1916;
+  const soleColor = 0x151517;
+  const sockColor = 0x1e2126;
+
+  // 1a. Lathe torso
+  clothItems.push({ geo: torsoInfo.geo, color: clothColor });
+
+  // 1b. Separate chest plane + trapezius wedges
+  if (isFemale) {
+    clothItems.push(
+      {
+        geo: new THREE.SphereGeometry(1, desktop ? 10 : 7, desktop ? 8 : 6),
+        matrix: makeMatrix(-0.050, 0.372, -0.074, 0.08, 0.14, 0, 0.050, 0.042, 0.028),
+        color: clothColor
+      },
+      {
+        geo: new THREE.SphereGeometry(1, desktop ? 10 : 7, desktop ? 8 : 6),
+        matrix: makeMatrix(0.050, 0.372, -0.074, 0.08, -0.14, 0, 0.050, 0.042, 0.028),
+        color: clothColor
+      }
+    );
+  } else {
+    // Broad, subtly flat-contoured male chest plane spanning upper torso
+    clothItems.push({
+      geo: new THREE.SphereGeometry(1, desktop ? 12 : 8, desktop ? 8 : 6),
+      matrix: makeMatrix(0, 0.415, -0.084, 0.10, 0, 0, 0.144, 0.068, 0.026),
+      color: clothColor
+    });
+  }
+
+  // Smooth trapezius wedges sloping cleanly from neck base out to shoulders
+  const trapX = isFemale ? 0.080 : 0.095;
+  const trapY = isFemale ? 0.494 : 0.512;
+  const trapLen = isFemale ? 0.108 : 0.126;
+  clothItems.push(
     {
-      geo: new THREE.SphereGeometry(1, 20, 16),
-      matrix: makeMatrix(0, 0.118, 0, 0, 0, 0, 0.095 * headScale, 0.115 * headScale, 0.105 * headScale)
+      geo: new THREE.CylinderGeometry(0.018, 0.036, trapLen, 6),
+      matrix: makeMatrix(-trapX, trapY, 0.008, 0.04, 0, 1.26, 1.0, 1.0, 0.72),
+      color: clothColor
     },
     {
-      geo: new THREE.ConeGeometry(0.013, 0.034, 10),
-      matrix: makeMatrix(0, 0.112, isFemale ? -0.102 : -0.108, -Math.PI * 0.48, 0, 0)
+      geo: new THREE.CylinderGeometry(0.018, 0.036, trapLen, 6),
+      matrix: makeMatrix(trapX, trapY, 0.008, 0.04, 0, -1.26, 1.0, 1.0, 0.72),
+      color: clothColor
     }
-  ], false);
-  ownedGeos.push(headAndNoseGeo);
-  const headMesh = new THREE.Mesh(headAndNoseGeo, skinMat);
-  headMesh.castShadow = shadows;
-  headMesh.receiveShadow = shadows;
-  headGroup.add(headMesh);
+  );
 
-  // Stylized hair cap over upper/back crown (total seated height ~0.90 above hip)
-  const hairGeo = isFemale
-    ? new THREE.SphereGeometry(1, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.66)
-    : new THREE.SphereGeometry(1, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.6);
+  // 1c. Shirt collar band, folded collar lapels, front placket, and 3 buttons
+  const colR = isFemale ? 0.052 : 0.060;
+  const colY = torsoTopY + 0.010;
+  clothItems.push(
+    // Standing collar band wrapping cleanly around neck base
+    {
+      geo: new THREE.CylinderGeometry(colR * 0.96, colR * 1.14, 0.036, desktop ? 14 : 10, 1, false, -Math.PI * 0.86, Math.PI * 1.72),
+      matrix: makeMatrix(0, colY, 0.004),
+      color: shirtAccent
+    },
+    // Left and right folded shirt collar points resting cleanly on upper chest
+    {
+      geo: new THREE.BoxGeometry(0.052, 0.026, 0.008),
+      matrix: makeMatrix(-0.040, colY - 0.016, -colR * 0.82, 0.58, 0.34, 0.28),
+      color: shirtAccent
+    },
+    {
+      geo: new THREE.BoxGeometry(0.052, 0.026, 0.008),
+      matrix: makeMatrix(0.040, colY - 0.016, -colR * 0.82, 0.58, -0.34, -0.28),
+      color: shirtAccent
+    },
+    // Vertical placket strip hugging the center chest contour
+    {
+      geo: new THREE.BoxGeometry(0.022, 0.30, 0.007),
+      matrix: makeMatrix(0, isFemale ? 0.315 : 0.335, isFemale ? -0.095 : -0.106, -0.03, 0, 0),
+      color: shirtAccent
+    }
+  );
+  // 3 shirt buttons seated flush on the placket
+  const btnYs = isFemale ? [0.430, 0.360, 0.290] : [0.448, 0.380, 0.312];
+  const btnZs = isFemale ? [-0.101, -0.102, -0.094] : [-0.111, -0.113, -0.106];
+  for (let b = 0; b < 3; b++) {
+    clothItems.push({
+      geo: new THREE.CylinderGeometry(0.0048, 0.0048, 0.004, desktop ? 8 : 6),
+      matrix: makeMatrix(0, btnYs[b], btnZs[b], Math.PI * 0.5, 0, 0),
+      color: buttonColor
+    });
+  }
+
+  // Waistband / belt line cleanly separating shirt hem and trousers
+  clothItems.push({
+    geo: new THREE.CylinderGeometry(torsoInfo.hipR * 0.96, torsoInfo.hipR * 0.99, 0.032, desktop ? 16 : 10),
+    matrix: makeMatrix(0, 0.105, 0, 0, 0, 0, 1.0, 1.0, isFemale ? 0.60 : 0.62),
+    color: beltColor
+  });
+
+  // 1d. Arms: deltoid caps, tapered bicep capsules, elbow spheres, tapered forearm capsules, shirt cuffs
+  const pose = cfg.armPose;
+  const deltoidX = isFemale ? 0.138 : 0.172;
+  const deltoidRx = isFemale ? 0.032 : 0.042;
+  const deltoidRy = isFemale ? 0.044 : 0.052;
+  const deltoidRz = isFemale ? 0.038 : 0.045;
+  const shoulderWidth = 2 * (deltoidX + deltoidRx);
+  const hipWidth = 2 * torsoInfo.hipR;
+
+  const shL = new THREE.Vector3(-deltoidX, shoulderLocalY - 0.015, pose.shL.z);
+  const shR = new THREE.Vector3(deltoidX, shoulderLocalY - 0.015, pose.shR.z);
+  const limbSegs = desktop ? 8 : 6;
+  const capSegs = 2;
+  const rBicepTop = isFemale ? 0.036 : 0.044;
+  const rElbow = isFemale ? 0.030 : 0.036;
+  const rWristCuff = isFemale ? 0.025 : 0.029;
+  const wrists = [];
+
+  const sides = [
+    { side: -1, sh: shL, el: pose.elL, hd: pose.hdL },
+    { side: 1, sh: shR, el: pose.elR, hd: pose.hdR }
+  ];
+  for (let sIdx = 0; sIdx < sides.length; sIdx++) {
+    const ar = sides[sIdx];
+    // Deltoid cap
+    clothItems.push({
+      geo: new THREE.SphereGeometry(1, desktop ? 8 : 6, desktop ? 6 : 5),
+      matrix: makeMatrix(ar.sh.x, ar.sh.y + 0.008, ar.sh.z, 0, 0, ar.side * -0.18, deltoidRx, deltoidRy, deltoidRz),
+      color: clothColor
+    });
+    // Tapered bicep capsule
+    const bicep = makeLimbSegment(ar.sh, ar.el, rBicepTop, rElbow, limbSegs, capSegs, 0);
+    clothItems.push({ geo: bicep.geo, matrix: bicep.matrix, color: clothColor });
+    // Elbow sphere
+    clothItems.push({
+      geo: new THREE.SphereGeometry(rElbow * 1.03, desktop ? 8 : 6, desktop ? 6 : 5),
+      matrix: makeMatrix(ar.el.x, ar.el.y, ar.el.z),
+      color: shirtShade
+    });
+    // Tapered forearm capsule (stops at wrist cuff just behind palm)
+    const forearm = makeLimbSegment(ar.el, ar.hd, rElbow * 0.98, rWristCuff, limbSegs, capSegs, 0.048);
+    clothItems.push({ geo: forearm.geo, matrix: forearm.matrix, color: clothColor });
+    // Shirt cuff band around forearm end
+    const cuffQuat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), forearm.unit);
+    const cuffPos = forearm.endPos.clone().addScaledVector(forearm.unit, -0.012);
+    const cuffM = new THREE.Matrix4().compose(cuffPos, cuffQuat, new THREE.Vector3(1, 1, 1));
+    clothItems.push({
+      geo: new THREE.CylinderGeometry(rWristCuff * 1.08, rWristCuff * 1.12, 0.036, desktop ? 8 : 6),
+      matrix: cuffM,
+      color: shirtAccent
+    });
+    wrists.push({
+      side: ar.side,
+      cuffEnd: forearm.endPos,
+      palmPos: ar.hd,
+      dir: forearm.unit
+    });
+  }
+
+  // 1e. Seated trousers with knee break, ankles, and shoes with sole and heel
+  // Counter-rotate lower body by -leanX so thighs rest horizontally on seat and shoes sit flat on the floor
+  const lowerCompM = makeMatrix(0, 0, 0, -(cfg.leanX || 0), 0, 0);
+  const lowerM = (px, py, pz, rx, ry, rz, sx, sy, sz) =>
+    new THREE.Matrix4().multiplyMatrices(lowerCompM, makeMatrix(px, py, pz, rx, ry, rz, sx, sy, sz));
+  const lowerLimb = (p0, p1, r0, r1, segs, caps) => {
+    const seg = makeLimbSegment(p0, p1, r0, r1, segs, caps, 0);
+    seg.matrix.premultiply(lowerCompM);
+    return seg;
+  };
+
+  // Pelvis trouser seat base
+  clothItems.push({
+    geo: new THREE.CylinderGeometry(torsoInfo.hipR * 0.97, torsoInfo.hipR * 0.94, 0.095, desktop ? 14 : 10),
+    matrix: lowerM(0, 0.042, 0.005, 0, 0, 0, 1.0, 1.0, isFemale ? 0.66 : 0.68),
+    color: trouserColor
+  });
+
+  const legX = isFemale ? 0.092 : 0.102;
+  const kneeZ = -0.355;
+  const kneeY = 0.025;
+  const ankleY = -0.380;
+  const ankleZ = -0.345;
+  const shoeFloorY = -0.452; // root y=0.46 -> world y=0.008 (rug surface)
+  const trouserShade = tintHex(trouserColor, -10);
+
+  for (let s = -1; s <= 1; s += 2) {
+    const xHip = s * legX;
+    const xKnee = s * (legX + 0.008);
+    const hipPt = new THREE.Vector3(xHip, 0.048, -0.02);
+    const kneePt = new THREE.Vector3(xKnee, kneeY, kneeZ);
+    const anklePt = new THREE.Vector3(xKnee, ankleY, ankleZ);
+
+    // Thigh (tapered trouser leg resting along seat)
+    const thigh = lowerLimb(hipPt, kneePt, isFemale ? 0.068 : 0.074, isFemale ? 0.054 : 0.058, limbSegs, capSegs);
+    clothItems.push({ geo: thigh.geo, matrix: thigh.matrix, color: trouserColor });
+
+    // Knee cap + fabric knee break crease
+    clothItems.push(
+      {
+        geo: new THREE.SphereGeometry(isFemale ? 0.054 : 0.058, desktop ? 8 : 6, desktop ? 6 : 5),
+        matrix: lowerM(xKnee, kneeY, kneeZ, 0, 0, 0, 0.96, 0.96, 1.04),
+        color: trouserColor
+      },
+      {
+        geo: new THREE.BoxGeometry(isFemale ? 0.096 : 0.104, 0.022, 0.034),
+        matrix: lowerM(xKnee, kneeY - 0.022, kneeZ - 0.034, 0.42, 0, 0),
+        color: trouserShade
+      }
+    );
+
+    // Lower trouser shin + cuff hem
+    const shin = lowerLimb(kneePt, anklePt, isFemale ? 0.051 : 0.055, isFemale ? 0.040 : 0.044, limbSegs, capSegs);
+    clothItems.push({ geo: shin.geo, matrix: shin.matrix, color: trouserColor });
+    clothItems.push({
+      geo: new THREE.CylinderGeometry(isFemale ? 0.043 : 0.047, isFemale ? 0.045 : 0.049, 0.024, desktop ? 8 : 6),
+      matrix: lowerM(xKnee, ankleY + 0.012, ankleZ),
+      color: trouserShade
+    });
+
+    // Ankle / sock bridging trouser hem into shoe collar
+    clothItems.push({
+      geo: new THREE.CylinderGeometry(0.030, 0.032, 0.052, desktop ? 8 : 6),
+      matrix: lowerM(xKnee, ankleY - 0.022, ankleZ),
+      color: sockColor
+    });
+
+    // Shoe: upper vamp + rounded toe box + sole + raised heel block
+    const shoeW = isFemale ? 0.074 : 0.084;
+    const shoeLen = isFemale ? 0.195 : 0.215;
+    const shoeCenterZ = ankleZ - 0.056;
+    clothItems.push(
+      // Shoe vamp / quarter upper
+      {
+        geo: new THREE.BoxGeometry(shoeW, 0.042, shoeLen * 0.72),
+        matrix: lowerM(xKnee, shoeFloorY + 0.032, shoeCenterZ + 0.022),
+        color: shoeColor
+      },
+      // Rounded toe box
+      {
+        geo: new THREE.SphereGeometry(shoeW * 0.5, desktop ? 8 : 6, desktop ? 6 : 5),
+        matrix: lowerM(xKnee, shoeFloorY + 0.024, shoeCenterZ - shoeLen * 0.34, 0, 0, 0, 1.0, 0.56, 1.15),
+        color: shoeColor
+      },
+      // Forefoot + midfoot sole
+      {
+        geo: new THREE.BoxGeometry(shoeW * 1.06, 0.011, shoeLen * 0.74),
+        matrix: lowerM(xKnee, shoeFloorY + 0.0055, shoeCenterZ - shoeLen * 0.13),
+        color: soleColor
+      },
+      // Distinct heel block under rear third of shoe
+      {
+        geo: new THREE.BoxGeometry(shoeW * 0.96, 0.018, shoeLen * 0.28),
+        matrix: lowerM(xKnee, shoeFloorY + 0.009, shoeCenterZ + shoeLen * 0.36),
+        color: soleColor
+      }
+    );
+  }
+
+  // Optional clipboard for assessor merged into clothMesh (+0 draw calls)
+  if (cfg.clipboard) {
+    const cbBase = makeMatrix(0.02, 0.28, -0.34, -0.98, 0.08, 0.04);
+    const cbM = (px, py, pz) => new THREE.Matrix4().multiplyMatrices(cbBase, makeMatrix(px, py, pz));
+    clothItems.push(
+      { geo: new THREE.BoxGeometry(0.24, 0.32, 0.012), matrix: cbM(0, 0, 0), color: 0x6f533c },
+      { geo: new THREE.BoxGeometry(0.21, 0.28, 0.005), matrix: cbM(0, -0.006, 0.008), color: 0xf4f1ea },
+      { geo: new THREE.BoxGeometry(0.08, 0.022, 0.014), matrix: cbM(0, 0.145, 0.012), color: 0x8d939c }
+    );
+  }
+
+  const clothGeo = mergeGeometries(clothItems, true);
+  ownedGeos.push(clothGeo);
+  const clothMesh = new THREE.Mesh(clothGeo, clothMat);
+  clothMesh.name = cfg.name + '_clothing';
+  clothMesh.castShadow = shadows;
+  clothMesh.receiveShadow = shadows;
+  torsoGroup.add(clothMesh);
+
+  // =========================================================================
+  // 2. SINGLE MERGED SKIN MESH (neck, collarbones, wrists, hands + dynamic head & mouth)
+  // =========================================================================
+  const bodySkinItems = [];
+  const headSkinItems = [];
+  const mouthSkinItems = [];
+  const skinHex = cfg.skinColor;
+  const skinShade = tintHex(skinHex, -10);
+  const lipUpperHex = isFemale ? 0xb56d6b : tintHex(skinHex, -34);
+  const lipLowerHex = isFemale ? 0xc27775 : tintHex(skinHex, -26);
+  const mouthCavityHex = 0x241010;
+
+  // 2a. Tapered neck extending cleanly from inside collar up into cranium base
+  const neckBotY = torsoTopY - 0.025;
+  const neckTopY = headPivotY + 0.095 * fScale;
+  const neckH = neckTopY - neckBotY;
+  const neckCenterY = (neckBotY + neckTopY) * 0.5;
+  const neckGeo = new THREE.CylinderGeometry(
+    isFemale ? 0.039 : 0.047,
+    isFemale ? 0.048 : 0.056,
+    neckH,
+    desktop ? 12 : 8,
+    1
+  );
+  bodySkinItems.push({
+    geo: neckGeo,
+    matrix: makeMatrix(0, neckCenterY, 0.005),
+    color: skinHex
+  });
+
+  // 2b. Subtle collarbone ridges tucked cleanly inside the open shirt V-neck
+  const clavY = torsoTopY - 0.004;
+  const clavZ = isFemale ? -0.042 : -0.048;
+  const clavR = isFemale ? 0.0048 : 0.0056;
+  const clavLen = isFemale ? 0.050 : 0.060;
+  bodySkinItems.push(
+    {
+      geo: new THREE.CapsuleGeometry(clavR, clavLen, 1, desktop ? 6 : 5),
+      matrix: makeMatrix(-0.030, clavY, clavZ, 0.12, 0.38, 1.48),
+      color: skinHex
+    },
+    {
+      geo: new THREE.CapsuleGeometry(clavR, clavLen, 1, desktop ? 6 : 5),
+      matrix: makeMatrix(0.030, clavY, clavZ, 0.12, -0.38, -1.48),
+      color: skinHex
+    },
+    {
+      geo: new THREE.SphereGeometry(1, 7, 5),
+      matrix: makeMatrix(0, clavY - 0.008, clavZ + 0.010, 0, 0, 0, 0.038, 0.024, 0.018),
+      color: skinShade
+    }
+  );
+
+  // 2c. Wrists + hands (5 fingers x 2 phalanges desktop; mitten hands phone)
+  const handScale = isFemale ? 0.88 : 0.98;
+  for (let w = 0; w < wrists.length; w++) {
+    const wr = wrists[w];
+    const wristSeg = makeLimbSegment(wr.cuffEnd, wr.palmPos, isFemale ? 0.021 : 0.024, isFemale ? 0.019 : 0.022, desktop ? 7 : 6, 2, 0);
+    bodySkinItems.push({ geo: wristSeg.geo, matrix: wristSeg.matrix, color: skinHex });
+    appendHandItems(bodySkinItems, wr.side, wr.palmPos, -wr.side * 0.12, handScale, desktop, skinHex, 0);
+  }
+
+  // 2d. Head anatomy in headGroup local coordinates (rotated in place on head gaze updates)
+  const headM = (px, py, pz, rx, ry, rz, sx, sy, sz) =>
+    makeMatrix(px * fScale, py * fScale, pz * fScale, rx, ry, rz, sx, sy, sz);
+
+  const skullCy = 0.132;
+  const skullRx = 0.078 * fScale;
+  const skullRy = 0.088 * fScale;
+  const skullRz = 0.090 * fScale;
+  const chinBottomLocalY = 0.044 * fScale;
+  const skullTopLocalY = (skullCy + 0.088) * fScale;
+  const headHeight = skullTopLocalY - chinBottomLocalY;
+
+  // Skull ellipsoid
+  headSkinItems.push({
+    geo: new THREE.SphereGeometry(1, desktop ? 16 : 11, desktop ? 12 : 8),
+    matrix: headM(0, skullCy, 0.004, 0, 0, 0, skullRx, skullRy, skullRz),
+    color: skinHex
+  });
+
+  // Smoothly blended jaw block + oval cheek-to-chin transition (flush with skull width)
+  const jawTopR = (isFemale ? 0.066 : 0.071) * fScale;
+  const jawBotR = (isFemale ? 0.042 : 0.050) * fScale;
+  headSkinItems.push(
+    {
+      geo: new THREE.CylinderGeometry(jawTopR, jawBotR, 0.066 * fScale, desktop ? 12 : 8),
+      matrix: headM(0, 0.086, -0.006, 0.08, 0, 0, 1.02, 1.0, 0.96),
+      color: skinHex
+    },
+    {
+      geo: new THREE.SphereGeometry(1, desktop ? 10 : 7, desktop ? 8 : 6),
+      matrix: headM(0, 0.086, -0.026, 0, 0, 0, 0.060 * fScale, 0.044 * fScale, 0.048 * fScale),
+      color: skinHex
+    },
+    {
+      geo: new THREE.SphereGeometry(1, desktop ? 10 : 7, desktop ? 7 : 5),
+      matrix: headM(0, 0.058, -0.036, 0, 0, 0, (isFemale ? 0.034 : 0.040) * fScale, 0.018 * fScale, 0.030 * fScale),
+      color: skinHex
+    }
+  );
+
+  // Subtle sculpted cheekbones tucked smoothly inside the facial oval
+  for (let s = -1; s <= 1; s += 2) {
+    headSkinItems.push({
+      geo: new THREE.SphereGeometry(1, desktop ? 8 : 6, desktop ? 6 : 5),
+      matrix: headM(s * 0.038, 0.110, -0.050, 0.06, -s * 0.34, 0, 0.020 * fScale, 0.015 * fScale, 0.019 * fScale),
+      color: skinHex
+    });
+  }
+
+  // Subtle brow ridge blended into lower forehead
+  headSkinItems.push({
+    geo: new THREE.CapsuleGeometry((isFemale ? 0.0070 : 0.0085) * fScale, 0.062 * fScale, 1, desktop ? 6 : 5),
+    matrix: headM(0, 0.146, -0.073, 0, 0, Math.PI * 0.5, 1.0, 1.0, 0.50),
+    color: skinHex
+  });
+
+  // Clean sculpted nose wedge (tapered bridge ridge + soft tip + tucked nostrils on desktop)
+  headSkinItems.push(
+    {
+      geo: new THREE.CylinderGeometry(0.005 * fScale, (isFemale ? 0.0095 : 0.0115) * fScale, 0.032 * fScale, 4),
+      matrix: headM(0, 0.118, -0.081, 0.28, Math.PI * 0.25, 0),
+      color: skinHex
+    },
+    {
+      geo: new THREE.SphereGeometry(1, desktop ? 7 : 5, desktop ? 6 : 4),
+      matrix: headM(0, 0.103, -0.090, 0, 0, 0, (isFemale ? 0.0075 : 0.0086) * fScale, 0.0065 * fScale, 0.0082 * fScale),
+      color: skinHex
+    }
+  );
+  if (desktop) {
+    for (let s = -1; s <= 1; s += 2) {
+      headSkinItems.push({
+        geo: new THREE.SphereGeometry(0.0048 * fScale, 5, 4),
+        matrix: headM(s * 0.0072, 0.101, -0.084),
+        color: skinShade
+      });
+    }
+  }
+
+  // Natural upper lip (head) + rounded mouth cavity & lower lip (animated with speech amplitude)
+  headSkinItems.push({
+    geo: new THREE.CapsuleGeometry(0.0036 * fScale, 0.022 * fScale, 1, desktop ? 6 : 5),
+    matrix: headM(0, 0.079, -0.075, 0, 0, Math.PI * 0.5, 1.0, 0.85, 0.72),
+    color: lipUpperHex
+  });
+  mouthSkinItems.push(
+    {
+      geo: new THREE.SphereGeometry(1, desktop ? 8 : 6, desktop ? 6 : 5),
+      matrix: makeMatrix(0, mouthLocalY, mouthLocalZ + 0.002 * fScale, 0, 0, 0, 0.016 * fScale, 0.0075 * fScale, 0.0052 * fScale),
+      color: mouthCavityHex
+    },
+    {
+      geo: new THREE.CapsuleGeometry(0.0042 * fScale, 0.020 * fScale, 1, desktop ? 6 : 5),
+      matrix: makeMatrix(0, mouthLocalY - 0.0040 * fScale, mouthLocalZ - 0.0016 * fScale, 0, 0, Math.PI * 0.5, 1.0, 0.88, 0.78),
+      color: lipLowerHex
+    }
+  );
+
+  // Two sculpted ears tucked neatly against the sides of the head
+  for (let s = -1; s <= 1; s += 2) {
+    if (desktop) {
+      headSkinItems.push(
+        {
+          geo: new THREE.TorusGeometry(0.015 * fScale, 0.0042 * fScale, 5, 8),
+          matrix: headM(s * 0.078, 0.122, 0.006, 0, s * 1.38, 0, 0.72, 1.16, 1.0),
+          color: skinHex
+        },
+        {
+          geo: new THREE.SphereGeometry(0.012 * fScale, 5, 4),
+          matrix: headM(s * 0.076, 0.122, 0.006, 0, s * 0.25, 0, 0.30, 1.08, 0.78),
+          color: skinShade
+        }
+      );
+    } else {
+      headSkinItems.push({
+        geo: new THREE.SphereGeometry(0.014 * fScale, 5, 4),
+        matrix: headM(s * 0.078, 0.122, 0.006, 0, s * 0.22, 0, 0.32, 1.12, 0.80),
+        color: skinHex
+      });
+    }
+  }
+
+  const skinRig = mergeAvatarSkinGeometry(bodySkinItems, headSkinItems, mouthSkinItems, headPivotY);
+  skinRig.lastRx = NaN;
+  skinRig.lastRy = NaN;
+  skinRig.lastRz = NaN;
+  skinRig.lastMs = NaN;
+  skinRig.lastDrop = NaN;
+  ownedGeos.push(skinRig.geo);
+  const skinMesh = new THREE.Mesh(skinRig.geo, skinMat);
+  skinMesh.name = cfg.name + '_skin';
+  skinMesh.castShadow = shadows;
+  skinMesh.receiveShadow = shadows;
+  torsoGroup.add(skinMesh);
+
+  // =========================================================================
+  // 3. HAIR MESH (3 layers desktop: cap, side volume, fringe; 2 layers phone) + eyebrows
+  //    Female variant adds shoulder-length back drape mesh (same hairMat)
+  // =========================================================================
+  const hairItems = [];
+  const hairBaseHex = cfg.hairColor;
+  const hairDeepHex = tintHex(hairBaseHex, -14);
+  const hairLightHex = tintHex(hairBaseHex, 10);
+  const browHex = tintHex(hairBaseHex, -18);
+  const hM = (px, py, pz, rx, ry, rz, sx, sy, sz) =>
+    makeMatrix(px * fScale, py * fScale, pz * fScale, rx, ry, rz, sx, sy, sz);
+
+  // Layer 1: Hair cap over crown (smooth rounded dome)
+  hairItems.push({
+    geo: new THREE.SphereGeometry(1, desktop ? 16 : 11, desktop ? 10 : 7, 0, Math.PI * 2, 0, Math.PI * (isFemale ? 0.65 : 0.60)),
+    matrix: hM(0, 0.140, isFemale ? 0.008 : 0.010, isFemale ? -0.08 : -0.14, 0, 0, 0.084 * fScale, 0.092 * fScale, 0.096 * fScale),
+    color: hairBaseHex
+  });
+  const hairTopLocalY = (0.140 + 0.092) * fScale;
+
+  // Layer 2: Organic side volume (sleek tapered ellipsoids for male; long shoulder-reaching curtains for female)
+  if (isFemale) {
+    for (let s = -1; s <= 1; s += 2) {
+      hairItems.push(
+        {
+          geo: new THREE.SphereGeometry(1, desktop ? 8 : 6, desktop ? 6 : 5),
+          matrix: hM(s * 0.070, 0.118, 0.012, 0, 0, -s * 0.10, 0.026 * fScale, 0.068 * fScale, 0.054 * fScale),
+          color: hairDeepHex
+        },
+        {
+          geo: new THREE.CapsuleGeometry(0.022 * fScale, 0.142 * fScale, 2, desktop ? 7 : 5),
+          matrix: hM(s * 0.076, 0.018, 0.020, 0.12, 0, -s * 0.08, 0.86, 1.0, 1.14),
+          color: hairBaseHex
+        }
+      );
+    }
+  } else {
+    for (let s = -1; s <= 1; s += 2) {
+      // Smooth contoured temple & parietal volume hugging neatly above the ears
+      hairItems.push(
+        {
+          geo: new THREE.SphereGeometry(1, desktop ? 8 : 6, desktop ? 6 : 5),
+          matrix: hM(s * 0.062, 0.144, 0.010, -0.08, 0, -s * 0.06, 0.022 * fScale, 0.044 * fScale, 0.054 * fScale),
+          color: hairDeepHex
+        },
+        // Tapered sideburn hugging in front of ear
+        {
+          geo: new THREE.CapsuleGeometry(0.007 * fScale, 0.022 * fScale, 1, 5),
+          matrix: hM(s * 0.072, 0.118, -0.008, 0.08, 0, 0, 0.68, 1.0, 1.10),
+          color: hairDeepHex
+        }
+      );
+    }
+    // Smooth tapered back-of-head nape volume
+    hairItems.push({
+      geo: new THREE.SphereGeometry(1, desktop ? 10 : 7, desktop ? 7 : 5),
+      matrix: hM(0, 0.114, 0.058, 0.12, 0, 0, 0.072 * fScale, 0.050 * fScale, 0.040 * fScale),
+      color: hairDeepHex
+    });
+  }
+
+  // Layer 3: Soft sculpted fringe (desktop only; phone keeps 2 hair layers)
+  if (desktop) {
+    if (isFemale) {
+      hairItems.push(
+        {
+          geo: new THREE.CapsuleGeometry(0.016 * fScale, 0.070 * fScale, 2, 6),
+          matrix: hM(-0.022, 0.194, -0.056, 0.24, 0.24, 1.24, 1.0, 1.0, 0.65),
+          color: hairLightHex
+        },
+        {
+          geo: new THREE.CapsuleGeometry(0.014 * fScale, 0.056 * fScale, 2, 6),
+          matrix: hM(0.032, 0.188, -0.056, 0.22, -0.28, -1.16, 1.0, 1.0, 0.65),
+          color: hairBaseHex
+        },
+        {
+          geo: new THREE.CapsuleGeometry(0.011 * fScale, 0.044 * fScale, 1, 5),
+          matrix: hM(-0.052, 0.164, -0.046, 0.14, 0.42, 0.44, 0.9, 1.0, 0.65),
+          color: hairBaseHex
+        }
+      );
+    } else {
+      // Smooth curved side-parted male fringe blended into hairline
+      hairItems.push(
+        {
+          geo: new THREE.SphereGeometry(1, 10, 7),
+          matrix: hM(-0.008, 0.196, -0.038, 0.18, 0.14, 0.08, 0.066 * fScale, 0.024 * fScale, 0.042 * fScale),
+          color: hairLightHex
+        },
+        {
+          geo: new THREE.SphereGeometry(1, 8, 6),
+          matrix: hM(0.034, 0.189, -0.042, 0.16, -0.18, -0.12, 0.040 * fScale, 0.020 * fScale, 0.034 * fScale),
+          color: hairBaseHex
+        }
+      );
+    }
+  }
+
+  // Eyebrows (two thin boxes merged into hairMesh)
+  const eyeX = 0.028 * fScale;
+  const eyeY = 0.130 * fScale;
+  const eyeZ = -0.072 * fScale;
+  const browTilt = isFemale ? 0.09 : 0.05;
+  const browW = (isFemale ? 0.026 : 0.029) * fScale;
+  const browH = (isFemale ? 0.0038 : 0.0056) * fScale;
+  hairItems.push(
+    {
+      geo: new THREE.BoxGeometry(browW, browH, 0.008 * fScale),
+      matrix: makeMatrix(-eyeX, eyeY + 0.018 * fScale, eyeZ - 0.009 * fScale, 0, 0.10, -browTilt),
+      color: browHex
+    },
+    {
+      geo: new THREE.BoxGeometry(browW, browH, 0.008 * fScale),
+      matrix: makeMatrix(eyeX, eyeY + 0.018 * fScale, eyeZ - 0.009 * fScale, 0, -0.10, browTilt),
+      color: browHex
+    }
+  );
+
+  const hairGeo = mergeGeometries(hairItems, true);
   ownedGeos.push(hairGeo);
   const hairMesh = new THREE.Mesh(hairGeo, hairMat);
-  if (isFemale) {
-    hairMesh.position.set(0, 0.132, 0.010);
-    hairMesh.scale.set(0.099, 0.108, 0.108);
-    hairMesh.rotation.x = -0.08;
-  } else {
-    hairMesh.position.set(0, 0.138, 0.014);
-    hairMesh.scale.set(0.099, 0.104, 0.108);
-    hairMesh.rotation.x = -0.18;
-  }
+  hairMesh.name = cfg.name + '_hair';
   hairMesh.castShadow = shadows;
   headGroup.add(hairMesh);
 
-  // Female nape hair volume (+1 mesh, same hairMat, stays clear of chair backrest)
+  // Female shoulder-length back hair volume (separate mesh on headGroup, stays clear of chair backrest)
   if (isFemale) {
-    const hairBackGeo = new THREE.SphereGeometry(1, 16, 12);
-    ownedGeos.push(hairBackGeo);
-    const hairBackMesh = new THREE.Mesh(hairBackGeo, hairMat);
-    hairBackMesh.name = 'hair_nape';
-    hairBackMesh.position.set(0, 0.068, 0.036);
-    hairBackMesh.scale.set(0.104, 0.105, 0.088);
-    hairBackMesh.castShadow = shadows;
-    headGroup.add(hairBackMesh);
+    const drapeItems = [
+      {
+        geo: new THREE.SphereGeometry(1, desktop ? 10 : 8, desktop ? 8 : 6),
+        matrix: hM(0, 0.058, 0.050, 0.08, 0, 0, 0.090 * fScale, 0.108 * fScale, 0.056 * fScale),
+        color: hairDeepHex
+      },
+      {
+        geo: new THREE.CapsuleGeometry(0.054 * fScale, 0.086 * fScale, 2, desktop ? 8 : 6),
+        matrix: hM(0, -0.006, 0.058, 0.10, 0, 0, 1.36, 1.0, 0.60),
+        color: hairBaseHex
+      }
+    ];
+    const drapeGeo = mergeGeometries(drapeItems, true);
+    ownedGeos.push(drapeGeo);
+    const drapeMesh = new THREE.Mesh(drapeGeo, hairMat);
+    drapeMesh.name = 'hair_drape';
+    drapeMesh.castShadow = shadows;
+    headGroup.add(drapeMesh);
   }
 
-  // Eyes: sclera whites + iris + pupil pivoted at head centre for subtle gaze shift
+  // =========================================================================
+  // 4. EYES (2 meshes on desktop: eyeballs + animated upper eyelids; 1 mesh on phone)
+  // =========================================================================
   const eyesGroup = new THREE.Group();
-  eyesGroup.position.set(0, 0.132, 0);
+  eyesGroup.position.set(0, eyeY, 0);
   eyesGroup.rotation.order = 'YXZ';
-  const eyeX = isFemale ? 0.032 : 0.034;
-  const eyeZ = isFemale ? -0.088 : -0.093;
-
-  const scleraMesh = new THREE.InstancedMesh(sharedGeos.eye, scleraMat, 2);
-  const irisMesh = new THREE.InstancedMesh(sharedGeos.iris, irisMat, 2);
-  const pupilMesh = new THREE.InstancedMesh(sharedGeos.pupil, pupilMat, 2);
-  const em = new THREE.Matrix4();
-  const sScale = new THREE.Vector3(1.12, 0.94, 0.85);
-  const qEye = new THREE.Quaternion();
-
-  em.compose(new THREE.Vector3(-eyeX, 0, eyeZ), qEye, sScale);
-  scleraMesh.setMatrixAt(0, em);
-  em.compose(new THREE.Vector3(eyeX, 0, eyeZ), qEye, sScale);
-  scleraMesh.setMatrixAt(1, em);
-  scleraMesh.instanceMatrix.needsUpdate = true;
-
-  em.makeTranslation(-eyeX, 0, eyeZ - 0.0082);
-  irisMesh.setMatrixAt(0, em);
-  em.makeTranslation(eyeX, 0, eyeZ - 0.0082);
-  irisMesh.setMatrixAt(1, em);
-  irisMesh.instanceMatrix.needsUpdate = true;
-
-  em.makeTranslation(-eyeX, 0, eyeZ - 0.0112);
-  pupilMesh.setMatrixAt(0, em);
-  em.makeTranslation(eyeX, 0, eyeZ - 0.0112);
-  pupilMesh.setMatrixAt(1, em);
-  pupilMesh.instanceMatrix.needsUpdate = true;
-
-  eyesGroup.add(scleraMesh);
-  eyesGroup.add(irisMesh);
-  eyesGroup.add(pupilMesh);
   headGroup.add(eyesGroup);
 
-  // Brows (two thin boxes; thinner and gently arched for female variant)
-  const browGeo = isFemale
-    ? new THREE.BoxGeometry(0.030, 0.0042, 0.010)
-    : new THREE.BoxGeometry(0.032, 0.007, 0.012);
-  ownedGeos.push(browGeo);
-  const browsMesh = new THREE.InstancedMesh(browGeo, browMat, 2);
-  const bm = new THREE.Matrix4();
-  const browTilt = isFemale ? 0.09 : 0.06;
-  const browZ = isFemale ? -0.090 : -0.095;
-  const qL = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, -browTilt));
-  const qR = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, browTilt));
-  bm.compose(new THREE.Vector3(-eyeX, 0.153, browZ), qL, new THREE.Vector3(1, 1, 1));
-  browsMesh.setMatrixAt(0, bm);
-  bm.compose(new THREE.Vector3(eyeX, 0.153, browZ), qR, new THREE.Vector3(1, 1, 1));
-  browsMesh.setMatrixAt(1, bm);
-  browsMesh.instanceMatrix.needsUpdate = true;
-  headGroup.add(browsMesh);
+  const eyeItems = [];
+  const scleraR = 0.0110 * fScale;
+  const irisR = 0.0066 * fScale;
+  const pupilR = 0.0033 * fScale;
+  const irisHex = cfg.irisColor || 0x4b3b2c;
 
-  // Dark mouth interior recess + animated mouth opening
-  const mouthZ = isFemale ? -0.092 : -0.097;
-  const mouthInner = new THREE.Mesh(sharedGeos.mouthInner, mouthInnerMat);
-  mouthInner.position.set(0, MOUTH_BASE_Y - 0.002, mouthZ + 0.005);
-  headGroup.add(mouthInner);
-
-  const mouthMesh = new THREE.Mesh(sharedGeos.mouth, mouthMat);
-  mouthMesh.name = 'mouth';
-  mouthMesh.position.set(0, MOUTH_BASE_Y, mouthZ);
-  mouthMesh.scale.y = MOUTH_BASE_SCALE;
-  headGroup.add(mouthMesh);
-
-  // Optional clipboard for assessor (plain clipboard held in lap, merged board + paper + clip)
-  if (cfg.clipboard) {
-    const clipMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.80,
-      metalness: 0.06
+  for (let s = -1; s <= 1; s += 2) {
+    const ex = s * eyeX;
+    // Sclera eyeball
+    eyeItems.push({
+      geo: new THREE.SphereGeometry(scleraR, desktop ? 10 : 7, desktop ? 8 : 5),
+      matrix: makeMatrix(ex, 0, eyeZ, 0, 0, 0, 1.10, 0.94, 0.86),
+      color: 0xf4f2ee
     });
-    const clipGeo = mergeGeometries([
-      { geo: new THREE.BoxGeometry(0.24, 0.32, 0.012), color: 0x6f533c },
-      { geo: new THREE.BoxGeometry(0.21, 0.28, 0.005), matrix: makeMatrix(0, -0.006, 0.008), color: 0xf4f1ea },
-      { geo: new THREE.BoxGeometry(0.08, 0.022, 0.014), matrix: makeMatrix(0, 0.145, 0.012), color: 0x8d939c }
-    ], true);
-    ownedGeos.push(clipGeo);
-    ownedMats.push(clipMat);
-    const clipMesh = new THREE.Mesh(clipGeo, clipMat);
-    clipMesh.position.set(0.02, 0.28, -0.34);
-    clipMesh.rotation.set(-0.98, 0.08, 0.04);
-    clipMesh.castShadow = shadows;
-    torsoGroup.add(clipMesh);
+    // Iris disc
+    eyeItems.push({
+      geo: new THREE.CylinderGeometry(irisR, irisR * 1.02, 0.0024 * fScale, desktop ? 10 : 7),
+      matrix: makeMatrix(ex, 0, eyeZ - 0.0088 * fScale, Math.PI * 0.5, 0, 0),
+      color: irisHex
+    });
+    // Pupil disc
+    eyeItems.push({
+      geo: new THREE.CylinderGeometry(pupilR, pupilR * 1.02, 0.0022 * fScale, desktop ? 8 : 6),
+      matrix: makeMatrix(ex, 0, eyeZ - 0.0098 * fScale, Math.PI * 0.5, 0, 0),
+      color: 0x101012
+    });
+  }
+  const eyesGeo = mergeGeometries(eyeItems, true);
+  ownedGeos.push(eyesGeo);
+  const eyesMesh = new THREE.Mesh(eyesGeo, eyeMat);
+  eyesMesh.name = cfg.name + '_eyes';
+  eyesGroup.add(eyesMesh);
+
+  let eyelidPivot = null;
+  if (desktop) {
+    eyelidPivot = new THREE.Group();
+    eyelidPivot.name = cfg.name + '_eyelids_pivot';
+    eyelidPivot.position.set(0, 0, eyeZ);
+    eyelidPivot.rotation.x = EYELID_OPEN_X;
+    eyesGroup.add(eyelidPivot);
+
+    const lidItems = [];
+    const lidR = 0.0124 * fScale;
+    for (let s = -1; s <= 1; s += 2) {
+      lidItems.push({
+        geo: new THREE.SphereGeometry(lidR, 10, 5, 0, Math.PI * 2, 0, Math.PI * 0.56),
+        matrix: makeMatrix(s * eyeX, 0, 0, 0, 0, 0, 1.12, 0.98, 0.90)
+      });
+    }
+    const lidGeo = mergeGeometries(lidItems, false);
+    ownedGeos.push(lidGeo);
+    const eyelidsMesh = new THREE.Mesh(lidGeo, lidMat);
+    eyelidsMesh.name = cfg.name + '_eyelids';
+    eyelidPivot.add(eyelidsMesh);
+  }
+
+  // Apply world seating transform and initial gaze/mouth poses
+  root.position.set(cfg.pos[0], cfg.pos[1], cfg.pos[2]);
+  root.rotation.y = cfg.rotY;
+  if (cfg.leanX) {
+    torsoGroup.rotation.x = cfg.leanX;
   }
 
   const initYaw = cfg.name === 'assessor' ? ASSESSOR_YAW_BASE : 0;
   const initPitch = cfg.name === 'assessor' ? ASSESSOR_PITCH_DOWN : 0;
   headGroup.rotation.set(initPitch, initYaw, 0);
+  mouthProxy.scale.y = MOUTH_BASE_SCALE;
+
+  const hipWorldY = cfg.pos[1];
+  const shoulderWorldY = hipWorldY + shoulderLocalY;
+  const headTopWorldY = hipWorldY + headPivotY + Math.max(skullTopLocalY, hairTopLocalY);
 
   root.userData = {
     name: cfg.name,
     sex,
+    fingers: desktop ? 5 : 0,
     head: headGroup,
     eyes: eyesGroup,
-    mouth: mouthMesh,
-    jaw: headGroup.getObjectByName('jaw') || null,
+    eyelidPivot,
+    mouth: mouthProxy,
+    jaw: null,
     torso: torsoGroup,
-    mouthBaseY: MOUTH_BASE_Y,
+    skinRig,
+    mouthBaseY: mouthLocalY,
     phaseOffset: cfg.phaseOffset,
     yaw: initYaw,
     yawVel: 0,
@@ -1249,10 +2104,24 @@ function buildAvatar(cfg, sharedGeos, shadows) {
     eyeYaw: 0,
     eyePitch: 0,
     mouthOpen: 0,
+    blinkEnabled: desktop,
+    blink: 0,
+    blinkPhase: 'open',
+    blinkElapsed: 0,
+    blinkTimer: desktop ? (1.2 + Math.random() * 2.8) : 0,
+    metrics: {
+      hips: Math.round(hipWorldY * 10000) / 10000,
+      shoulder: Math.round(shoulderWorldY * 10000) / 10000,
+      headTop: Math.round(headTopWorldY * 10000) / 10000,
+      headHeight: Math.round(headHeight * 10000) / 10000,
+      shoulderWidth: Math.round(shoulderWidth * 10000) / 10000,
+      hipWidth: Math.round(hipWidth * 10000) / 10000
+    },
     ownedGeos,
     ownedMats
   };
 
+  updateAvatarSkinPose(root.userData, true);
   return root;
 }
 
@@ -1260,6 +2129,9 @@ function disposeAvatar(avatarRoot) {
   if (!avatarRoot || !avatarRoot.userData) return;
   const geos = avatarRoot.userData.ownedGeos || [];
   const mats = avatarRoot.userData.ownedMats || [];
+  if (avatarRoot.userData.skeleton && typeof avatarRoot.userData.skeleton.dispose === 'function') {
+    try { avatarRoot.userData.skeleton.dispose(); } catch (e) {}
+  }
   for (let i = 0; i < geos.length; i++) {
     try { geos[i].dispose(); } catch (e) {}
   }
@@ -1268,7 +2140,8 @@ function disposeAvatar(avatarRoot) {
   }
 }
 
-function buildCandidateSelf(sharedGeos, shadows) {
+function buildCandidateSelf(sharedGeos, shadows, mobile) {
+  const desktop = !mobile;
   // First-person seated candidate ("you"): hips at (0.22, 0.46, 1.06), chair backrest behind camera,
   // forearms/hands resting calmly on the candidate edge of the table without blocking materials.
   const root = new THREE.Group();
@@ -1276,16 +2149,22 @@ function buildCandidateSelf(sharedGeos, shadows) {
   root.position.set(0.22, 0.46, 1.06);
   root.rotation.y = 0;
 
+  const skinHex = 0xdab69b;
+  const clothHex = 0x3b4d63;
+  const cuffHex = tintHex(clothHex, 16);
+
   const skinMat = new THREE.MeshPhysicalMaterial({
-    color: 0xdab69b,
-    roughness: 0.62,
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.60,
     metalness: 0.0,
     sheen: 0.08,
     sheenRoughness: 0.85,
     sheenColor: new THREE.Color(0xffe6d4)
   });
   const clothMat = new THREE.MeshStandardMaterial({
-    color: 0x3b4d63,
+    color: 0xffffff,
+    vertexColors: true,
     roughness: 0.84,
     metalness: 0.02
   });
@@ -1299,28 +2178,49 @@ function buildCandidateSelf(sharedGeos, shadows) {
     hdR: new THREE.Vector3(0.22, 0.305, -0.70)
   };
 
-  const armMesh = new THREE.InstancedMesh(sharedGeos.armSeg, clothMat, 4);
-  armMesh.castShadow = shadows;
-  armMesh.receiveShadow = shadows;
-  armMesh.setMatrixAt(0, makeCapsuleBetween(pose.shL, pose.elL, 0.038, 0));
-  armMesh.setMatrixAt(1, makeCapsuleBetween(pose.elL, pose.hdL, 0.034, 0.034));
-  armMesh.setMatrixAt(2, makeCapsuleBetween(pose.shR, pose.elR, 0.038, 0));
-  armMesh.setMatrixAt(3, makeCapsuleBetween(pose.elR, pose.hdR, 0.034, 0.034));
-  armMesh.instanceMatrix.needsUpdate = true;
-  root.add(armMesh);
+  const limbSegs = desktop ? 10 : 7;
+  const capSegs = desktop ? 3 : 2;
+  const clothItems = [];
+  const skinItems = [];
 
-  const handsMesh = new THREE.InstancedMesh(sharedGeos.hand, skinMat, 2);
-  handsMesh.castShadow = shadows;
-  handsMesh.receiveShadow = shadows;
-  const hm = new THREE.Matrix4();
-  hm.compose(pose.hdL, new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0.14, 0)), new THREE.Vector3(-0.98, 0.98, 0.98));
-  handsMesh.setMatrixAt(0, hm);
-  hm.compose(pose.hdR, new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -0.14, 0)), new THREE.Vector3(0.98, 0.98, 0.98));
-  handsMesh.setMatrixAt(1, hm);
-  handsMesh.instanceMatrix.needsUpdate = true;
-  root.add(handsMesh);
+  const arms = [
+    { side: -1, sh: pose.shL, el: pose.elL, hd: pose.hdL },
+    { side: 1, sh: pose.shR, el: pose.elR, hd: pose.hdR }
+  ];
+  for (let i = 0; i < arms.length; i++) {
+    const a = arms[i];
+    const up = makeLimbSegment(a.sh, a.el, 0.042, 0.035, limbSegs, capSegs, 0);
+    clothItems.push({ geo: up.geo, matrix: up.matrix, color: clothHex });
+    clothItems.push({
+      geo: new THREE.SphereGeometry(0.036, desktop ? 8 : 6, desktop ? 6 : 5),
+      matrix: makeMatrix(a.el.x, a.el.y, a.el.z),
+      color: tintHex(clothHex, -10)
+    });
+    const lo = makeLimbSegment(a.el, a.hd, 0.034, 0.028, limbSegs, capSegs, 0.046);
+    clothItems.push({ geo: lo.geo, matrix: lo.matrix, color: clothHex });
+    const cuffQuat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), lo.unit);
+    const cuffPos = lo.endPos.clone().addScaledVector(lo.unit, -0.010);
+    clothItems.push({
+      geo: new THREE.CylinderGeometry(0.030, 0.031, 0.034, desktop ? 10 : 7),
+      matrix: new THREE.Matrix4().compose(cuffPos, cuffQuat, new THREE.Vector3(1, 1, 1)),
+      color: cuffHex
+    });
+    const wrist = makeLimbSegment(lo.endPos, a.hd, 0.023, 0.021, desktop ? 8 : 6, 2, 0);
+    skinItems.push({ geo: wrist.geo, matrix: wrist.matrix, color: skinHex });
+    appendHandItems(skinItems, a.side, a.hd, -a.side * 0.14, 0.98, desktop, skinHex, 0);
+  }
 
-  root.userData = { name: 'you' };
+  const clothMesh = new THREE.Mesh(mergeGeometries(clothItems, true), clothMat);
+  clothMesh.castShadow = shadows;
+  clothMesh.receiveShadow = shadows;
+  root.add(clothMesh);
+
+  const skinMesh = new THREE.Mesh(mergeGeometries(skinItems, true), skinMat);
+  skinMesh.castShadow = shadows;
+  skinMesh.receiveShadow = shadows;
+  root.add(skinMesh);
+
+  root.userData = { name: 'you', fingers: desktop ? 5 : 0 };
   return root;
 }
 
@@ -2299,16 +3199,8 @@ function buildScene(mobile) {
 
   buildExamRoom(s, mobile, shadows);
 
-  // Shared base avatar geometries (per-variant torso, neck, head+nose, hair, brows built per avatar)
-  const sharedGeos = {
-    armSeg: new THREE.CapsuleGeometry(0.044, 0.2, 6, 10),
-    hand: createStylizedHandGeometry(),
-    eye: new THREE.SphereGeometry(0.0115, 10, 8),
-    iris: new THREE.SphereGeometry(0.0062, 8, 6),
-    pupil: new THREE.SphereGeometry(0.0034, 8, 6),
-    mouth: new THREE.BoxGeometry(0.044, 0.015, 0.012),
-    mouthInner: new THREE.BoxGeometry(0.040, 0.020, 0.008)
-  };
+  // Per-tier avatar geometry options (each avatar builds merged material-batched meshes)
+  const sharedGeos = { mobile: Boolean(mobile) };
   sceneSharedGeos = sharedGeos;
 
   // Two-vs-two exam seating:
@@ -2389,13 +3281,13 @@ function buildScene(mobile) {
     const builtCfg = (cfg.name === 'examiner' || cfg.name === 'partner')
       ? Object.assign({}, cfg, { sex: castState[cfg.name].sex })
       : cfg;
-    const grp = buildAvatar(builtCfg, sharedGeos, shadows);
+    const grp = buildAvatar(builtCfg, sharedGeos, shadows, mobile);
     avatarMap[cfg.name] = grp;
     s.add(grp);
     return grp;
   });
 
-  const youGrp = buildCandidateSelf(sharedGeos, shadows);
+  const youGrp = buildCandidateSelf(sharedGeos, shadows, mobile);
   avatarMap.you = youGrp;
   s.add(youGrp);
   allFigures = avatars.concat([youGrp]);
@@ -3153,6 +4045,15 @@ function resetCameraAndDolly() {
 
 function updateLook(dt, nowMs) {
   if (!camera) return true;
+  if (debugCamOverride) {
+    camera.position.set(debugCamOverride.pos[0], debugCamOverride.pos[1], debugCamOverride.pos[2]);
+    if (Math.abs(camera.fov - debugCamOverride.fov) > 0.001) {
+      camera.fov = debugCamOverride.fov;
+      camera.updateProjectionMatrix();
+    }
+    camera.lookAt(debugCamOverride.target[0], debugCamOverride.target[1], debugCamOverride.target[2]);
+    return true;
+  }
   const now = typeof nowMs === 'number' ? nowMs : performance.now();
   const dollySettled = advanceDolly(now);
   const hasMaterial = Boolean(state.images || state.card);
@@ -3344,6 +4245,56 @@ function updateAvatars(dt, elapsedSec) {
         settled = false;
       }
     }
+
+    // 4. Blink animation (desktop only, disabled on phone and in reduced motion)
+    if (ud.blinkEnabled && ud.eyelidPivot) {
+      if (calm) {
+        ud.blink = 0;
+        ud.blinkPhase = 'open';
+        ud.blinkElapsed = 0;
+        ud.eyelidPivot.rotation.x = EYELID_OPEN_X;
+      } else {
+        if (dt > 0 && ud.blinkLastSeq !== renderFrameSeq) {
+          ud.blinkLastSeq = renderFrameSeq;
+          const fDt = ud.blinkFrameDt || dt;
+          if (ud.blinkPhase === 'open') {
+            ud.blinkTimer -= fDt;
+            if (ud.blinkTimer <= 0) {
+              ud.blinkPhase = 'closing';
+              ud.blinkElapsed = fDt >= 0.09 ? 0.095 : Math.min(BLINK_HALF_S, -ud.blinkTimer);
+            }
+          } else if (fDt >= 0.14) {
+            ud.blinkPhase = 'open';
+            ud.blinkElapsed = 0;
+            ud.blinkTimer = BLINK_MIN_S + Math.random() * (BLINK_MAX_S - BLINK_MIN_S);
+          } else {
+            ud.blinkElapsed += Math.min(fDt, 0.08);
+            if (ud.blinkPhase === 'closing' && ud.blinkElapsed >= BLINK_HALF_S) {
+              const over = ud.blinkElapsed - BLINK_HALF_S;
+              ud.blinkPhase = 'opening';
+              ud.blinkElapsed = Math.min(BLINK_HALF_S * 0.5, over);
+            } else if (ud.blinkPhase === 'opening' && ud.blinkElapsed >= BLINK_HALF_S) {
+              ud.blinkPhase = 'open';
+              ud.blinkElapsed = 0;
+              ud.blinkTimer = BLINK_MIN_S + Math.random() * (BLINK_MAX_S - BLINK_MIN_S);
+            }
+          }
+        }
+        if (ud.blinkPhase === 'open') {
+          ud.blink = 0;
+        } else if (ud.blinkPhase === 'closing') {
+          const u = clamp(ud.blinkElapsed / BLINK_HALF_S, 0, 1);
+          ud.blink = 1 - Math.pow(1 - u, 3);
+        } else {
+          const u = clamp(ud.blinkElapsed / BLINK_HALF_S, 0, 1);
+          ud.blink = 1 - Math.pow(u, 3);
+        }
+        ud.eyelidPivot.rotation.x = EYELID_OPEN_X + (EYELID_CLOSED_X - EYELID_OPEN_X) * ud.blink;
+      }
+    }
+
+    // 5. Sync merged skin mesh head/mouth vertices to current head rotation & mouth opening
+    updateAvatarSkinPose(ud, false);
   }
 
   return settled;
@@ -3351,12 +4302,19 @@ function updateAvatars(dt, elapsedSec) {
 
 function renderOnce(dtOverride) {
   if (!mounted || !renderer || !scene || !camera || contextLost) return true;
+  renderFrameSeq++;
   const now = performance.now();
-  const totalDt = typeof dtOverride === 'number'
+  const rawDt = typeof dtOverride === 'number'
     ? dtOverride
-    : Math.min(Math.max(0, (now - lastFrameMs) * 0.001), 0.5);
+    : Math.min(Math.max(0, (now - lastFrameMs) * 0.001), 1.5);
+  const totalDt = Math.min(rawDt, 0.5);
   lastFrameMs = now;
   const elapsed = (now - clockStart) * 0.001;
+  for (let i = 0; i < avatars.length; i++) {
+    if (avatars[i] && avatars[i].userData) {
+      avatars[i].userData.blinkFrameDt = rawDt;
+    }
+  }
   let settled = true;
   let lookSettled = true;
   const liftSettled = updateMaterialLift(now);
@@ -3642,6 +4600,9 @@ function disposeScene(root) {
   const mats = new Set();
   root.traverse(obj => {
     if (obj.geometry) geos.add(obj.geometry);
+    if (obj.skeleton && typeof obj.skeleton.dispose === 'function') {
+      try { obj.skeleton.dispose(); } catch (e) {}
+    }
     if (obj.material) {
       if (Array.isArray(obj.material)) {
         obj.material.forEach(m => mats.add(m));
@@ -3771,6 +4732,7 @@ function unmount() {
   silentSec = 0;
   resetLookState();
   resetCameraAndDolly();
+  debugCamOverride = null;
   renderTimeIdx = 0;
   renderTimeCount = 0;
   container = null;
@@ -3798,6 +4760,7 @@ function mount(containerEl) {
   thumbsVisible = false;
   resetLookState();
   resetCameraAndDolly();
+  debugCamOverride = null;
   renderTimeIdx = 0;
   renderTimeCount = 0;
 
@@ -4087,7 +5050,7 @@ function rebuildAvatarRole(role) {
   const prevUd = oldGrp.userData || {};
   const shadows = !lastMobile;
   const builtCfg = Object.assign({}, baseCfg, { sex: nextSex });
-  const newGrp = buildAvatar(builtCfg, sceneSharedGeos, shadows);
+  const newGrp = buildAvatar(builtCfg, sceneSharedGeos, shadows, lastMobile);
   const newUd = newGrp.userData;
   if (newUd && prevUd) {
     newUd.yaw = prevUd.yaw || 0;
@@ -4099,12 +5062,20 @@ function rebuildAvatarRole(role) {
     newUd.eyeYaw = prevUd.eyeYaw || 0;
     newUd.eyePitch = prevUd.eyePitch || 0;
     newUd.mouthOpen = prevUd.mouthOpen || 0;
+    newUd.blink = prevUd.blink || 0;
+    newUd.blinkPhase = prevUd.blinkPhase || 'open';
+    newUd.blinkElapsed = prevUd.blinkElapsed || 0;
+    if (typeof prevUd.blinkTimer === 'number') newUd.blinkTimer = prevUd.blinkTimer;
     if (newUd.head) newUd.head.rotation.set(newUd.pitch, newUd.yaw, newUd.roll);
     if (newUd.eyes) newUd.eyes.rotation.set(newUd.eyePitch, newUd.eyeYaw, 0);
+    if (newUd.eyelidPivot) {
+      newUd.eyelidPivot.rotation.x = EYELID_OPEN_X + (EYELID_CLOSED_X - EYELID_OPEN_X) * newUd.blink;
+    }
     if (newUd.mouth) {
       newUd.mouth.scale.y = MOUTH_BASE_SCALE + newUd.mouthOpen * MOUTH_SCALE_GAIN;
       newUd.mouth.position.y = newUd.mouthBaseY - newUd.mouthOpen * MOUTH_DROP_Y;
     }
+    updateAvatarSkinPose(newUd, true);
   }
 
   scene.remove(oldGrp);
@@ -4160,10 +5131,19 @@ function getDebugState(role) {
   if (!mounted || typeof role !== 'string') return null;
   const av = avatarMap[role];
   if (!av || !av.userData || !av.userData.head || !av.userData.mouth) return null;
+  const m = av.userData.metrics || {};
   return {
     mouthOpen: Number(av.userData.mouth.scale.y),
     headYaw: Number(av.userData.head.rotation.y),
-    headPitch: Number(av.userData.head.rotation.x)
+    headPitch: Number(av.userData.head.rotation.x),
+    blink: Math.round(Number(av.userData.blink || 0) * 10000) / 10000,
+    sex: av.userData.sex || 'male',
+    hips: Number(m.hips || 0),
+    shoulder: Number(m.shoulder || 0),
+    headTop: Number(m.headTop || 0),
+    headHeight: Number(m.headHeight || 0),
+    shoulderWidth: Number(m.shoulderWidth || 0),
+    hipWidth: Number(m.hipWidth || 0)
   };
 }
 
@@ -4245,6 +5225,31 @@ function countMeshesInObject(obj) {
   return n;
 }
 
+function countTrianglesInObject(obj) {
+  if (!obj) return 0;
+  let tris = 0;
+  obj.traverse(node => {
+    if (!node || !node.isMesh || !node.geometry) return;
+    const g = node.geometry;
+    const count = g.index
+      ? Math.floor(g.index.count / 3)
+      : (g.attributes && g.attributes.position ? Math.floor(g.attributes.position.count / 3) : 0);
+    const mult = node.isInstancedMesh ? (node.count || 1) : 1;
+    tris += count * mult;
+  });
+  return tris;
+}
+
+function getAvatarDebugMetrics(obj) {
+  if (!obj) return { tris: 0, meshes: 0, fingers: 0 };
+  const fingers = obj.userData && typeof obj.userData.fingers === 'number' ? obj.userData.fingers : 0;
+  return {
+    tris: countTrianglesInObject(obj),
+    meshes: countMeshesInObject(obj),
+    fingers
+  };
+}
+
 function getDebugStats() {
   if (!mounted || !renderer || !scene || !camera) return null;
   scene.updateMatrixWorld(true);
@@ -4282,6 +5287,11 @@ function getDebugStats() {
       assessor: countMeshesInObject(avatarMap.assessor),
       you: countMeshesInObject(avatarMap.you)
     },
+    avatars: {
+      examiner: getAvatarDebugMetrics(avatarMap.examiner),
+      partner: getAvatarDebugMetrics(avatarMap.partner),
+      assessor: getAvatarDebugMetrics(avatarMap.assessor)
+    },
     dpr: renderer.getPixelRatio(),
     shadows: Boolean(renderer.shadowMap.enabled),
     mobile: Boolean(lastMobile),
@@ -4295,6 +5305,10 @@ function benchRender(frames) {
   const n = Math.max(1, Math.min(600, Math.round(Number(frames) || 120)));
   const samples = new Float64Array(n);
   for (let i = 0; i < n; i++) {
+    renderFrameSeq++;
+    for (let k = 0; k < avatars.length; k++) {
+      if (avatars[k] && avatars[k].userData) avatars[k].userData.blinkFrameDt = 1 / 60;
+    }
     updateAvatars(1 / 60, ((performance.now() - clockStart) * 0.001) + i / 60);
     updateLook(1 / 60, performance.now());
     const t0 = performance.now();
@@ -4440,6 +5454,23 @@ function getDebugLightbox() {
   };
 }
 
+function setDebugCamera(pos, target, fov) {
+  if (!mounted || !camera) return null;
+  if (!pos) {
+    debugCamOverride = null;
+  } else {
+    debugCamOverride = {
+      pos: [Number(pos[0]) || 0, Number(pos[1]) || 0, Number(pos[2]) || 0],
+      target: target
+        ? [Number(target[0]) || 0, Number(target[1]) || 0, Number(target[2]) || 0]
+        : [0.18, 1.08, -0.86],
+      fov: typeof fov === 'number' && fov > 10 && fov < 120 ? fov : FOV_DESKTOP
+    };
+  }
+  renderOnce(0);
+  return getDebugCamera();
+}
+
 const SPK3D = {
   supported,
   mount,
@@ -4461,6 +5492,7 @@ const SPK3D = {
     stats: getDebugStats,
     bench: benchRender,
     camera: getDebugCamera,
+    setCamera: setDebugCamera,
     props: getDebugProps,
     materialBounds: getDebugMaterialBounds,
     lightbox: getDebugLightbox
