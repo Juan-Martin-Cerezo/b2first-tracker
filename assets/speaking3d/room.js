@@ -39,7 +39,7 @@ const CAM_NEAR = 0.045;
 const ENV_TIMEOUT_MS = 8000;
 const ENV_BASE_PATH = '/assets/speaking3d/env/';
 const AVATAR_BASE_PATH = '/assets/speaking3d/avatars/';
-const GLB_SEAT_OFFSET_Y = -0.893;
+const GLB_SEAT_OFFSET_Y = -0.92;
 const GLB_NECK_SHARE = 0.35;
 const GLB_HEAD_SHARE = 0.65;
 const GLB_JAW_OPEN_RAD = 0.22;
@@ -2553,6 +2553,14 @@ function disposeAvatar(avatarRoot) {
       if (ud.glbRig.scene) ud.glbRig.mixer.uncacheRoot(ud.glbRig.scene);
     } catch (e) {}
   }
+  if (ud.glbRig && Array.isArray(ud.glbRig.meshes)) {
+    for (let i = 0; i < ud.glbRig.meshes.length; i++) {
+      const m = ud.glbRig.meshes[i];
+      if (m && m.skeleton && typeof m.skeleton.dispose === 'function') {
+        try { m.skeleton.dispose(); } catch (e) {}
+      }
+    }
+  }
   const geos = ud.ownedGeos || [];
   const mats = ud.ownedMats || [];
   if (ud.skeleton && typeof ud.skeleton.dispose === 'function') {
@@ -2642,20 +2650,32 @@ function applyGlbAvatarPose(ud) {
 }
 
 function attachGlbToAvatar(role, gltf, url, mobile) {
+  if (role !== 'examiner' && role !== 'partner') {
+    disposeObjectResources(gltf && gltf.scene);
+    return false;
+  }
   const avatarRoot = avatarMap[role];
   if (!avatarRoot || !avatarRoot.userData || !avatarRoot.userData.torso) {
     disposeObjectResources(gltf.scene);
     return false;
   }
 
-  // Strip stray non-body meshes (e.g. Rigify's 42-vert Icosphere widget)
+  // Keep GEO-body* and CLOTH-* meshes; strip stray widget meshes (e.g. Rigify's Icosphere)
   const strayMeshes = [];
+  const keptMeshes = [];
   let bodyMesh = null;
   gltf.scene.traverse(node => {
     if (!node || !node.isMesh) return;
     const nm = typeof node.name === 'string' ? node.name : '';
     if (nm.indexOf('GEO-body') === 0) {
-      if (!bodyMesh) bodyMesh = node;
+      if (!bodyMesh) {
+        bodyMesh = node;
+        keptMeshes.push(node);
+      } else {
+        strayMeshes.push(node);
+      }
+    } else if (nm.indexOf('CLOTH-') === 0) {
+      keptMeshes.push(node);
     } else {
       strayMeshes.push(node);
     }
@@ -2739,30 +2759,37 @@ function attachGlbToAvatar(role, gltf, url, mobile) {
   }
 
   const shadows = !mobile;
-  bodyMesh.castShadow = shadows;
-  bodyMesh.receiveShadow = shadows;
-  const mats = Array.isArray(bodyMesh.material) ? bodyMesh.material : (bodyMesh.material ? [bodyMesh.material] : []);
-  for (let i = 0; i < mats.length; i++) {
-    const m = mats[i];
-    if (m && (m.isMeshStandardMaterial || m.isMeshPhysicalMaterial)) {
-      m.envMapIntensity = mobile ? 0.45 : 0.55;
-      m.side = THREE.FrontSide;
-      m.needsUpdate = true;
+  for (let k = 0; k < keptMeshes.length; k++) {
+    const km = keptMeshes[k];
+    const isCloth = typeof km.name === 'string' && km.name.indexOf('CLOTH-') === 0;
+    km.castShadow = shadows;
+    km.receiveShadow = shadows;
+    const mats = Array.isArray(km.material) ? km.material : (km.material ? [km.material] : []);
+    for (let i = 0; i < mats.length; i++) {
+      const m = mats[i];
+      if (m && (m.isMeshStandardMaterial || m.isMeshPhysicalMaterial)) {
+        m.envMapIntensity = mobile ? 0.45 : 0.55;
+        m.side = isCloth ? THREE.DoubleSide : THREE.FrontSide;
+        m.needsUpdate = true;
+      }
     }
   }
 
+  gltf.scene.scale.set(1, 1, 1);
   gltf.scene.updateMatrixWorld(true);
-  if (bodyMesh.skeleton) {
-    bodyMesh.skeleton.update();
+  for (let k = 0; k < keptMeshes.length; k++) {
+    const km = keptMeshes[k];
+    if (km.skeleton) km.skeleton.update();
+    km.computeBoundingBox();
+    km.computeBoundingSphere();
   }
-  bodyMesh.computeBoundingBox();
-  bodyMesh.computeBoundingSphere();
   const seatedHeight = bodyMesh.boundingBox
     ? Math.round((bodyMesh.boundingBox.max.y - bodyMesh.boundingBox.min.y) * 10000) / 10000
     : 0;
 
   const glbRoot = new THREE.Group();
   glbRoot.name = role + '_glb_root';
+  glbRoot.scale.set(1, 1, 1);
   glbRoot.rotation.y = Math.PI;
   glbRoot.position.set(0, GLB_SEAT_OFFSET_Y, 0);
   glbRoot.add(gltf.scene);
@@ -2804,6 +2831,9 @@ function attachGlbToAvatar(role, gltf, url, mobile) {
     }
   });
 
+  // Keep GLB seated upright at 1.0 scale so thighs rest on the seat and feet touch the floor
+  avatarRoot.scale.set(1, 1, 1);
+  ud.torso.rotation.x = 0;
   ud.torso.add(glbRoot);
   ud.skinRig = null;
   ud.eyes = null;
@@ -2816,6 +2846,7 @@ function attachGlbToAvatar(role, gltf, url, mobile) {
     root: glbRoot,
     scene: gltf.scene,
     mesh: bodyMesh,
+    meshes: keptMeshes,
     mixer,
     action,
     neckBone,
@@ -2831,10 +2862,13 @@ function attachGlbToAvatar(role, gltf, url, mobile) {
 
   applyGlbAvatarPose(ud);
   scene.updateMatrixWorld(true);
-  if (bodyMesh.skeleton) {
-    bodyMesh.skeleton.update();
-    bodyMesh.computeBoundingBox();
-    bodyMesh.computeBoundingSphere();
+  for (let k = 0; k < keptMeshes.length; k++) {
+    const km = keptMeshes[k];
+    if (km.skeleton) {
+      km.skeleton.update();
+      km.computeBoundingBox();
+      km.computeBoundingSphere();
+    }
   }
   castShadowDirty = true;
   if (mounted && !lightboxOpen) {
@@ -6351,6 +6385,22 @@ function getDebugGlb() {
         height = Math.round((rig.mesh.boundingBox.max.y - rig.mesh.boundingBox.min.y) * 10000) / 10000;
       }
     }
+    const materials = [];
+    if (av) {
+      av.traverse(node => {
+        if (!node || !node.isMesh || !node.material) return;
+        const arr = Array.isArray(node.material) ? node.material : [node.material];
+        for (let i = 0; i < arr.length; i++) {
+          const m = arr[i];
+          if (!m) continue;
+          materials.push({
+            mesh: node.name || '',
+            name: m.name || '',
+            color: m.color ? ('#' + m.color.getHexString()) : null
+          });
+        }
+      });
+    }
     roles[role] = {
       state: st.state,
       url: st.url,
@@ -6358,6 +6408,8 @@ function getDebugGlb() {
       mode: rig ? 'glb' : 'procedural',
       meshName: rig && rig.mesh ? rig.mesh.name : null,
       height,
+      scale: av ? [av.scale.x, av.scale.y, av.scale.z] : null,
+      materials,
       bones: {
         head: Boolean(rig && rig.headBone),
         neck: Boolean(rig && rig.neckBone),
@@ -6377,17 +6429,28 @@ function getDebugGlb() {
   });
   const geoBodyObjects = [];
   const icospheres = [];
+  const youBodyMeshes = [];
   scene.traverse(obj => {
     if (!obj || !obj.name) return;
     if (obj.name.indexOf('GEO-body') === 0) geoBodyObjects.push(obj.name);
     if (obj.name === 'Icosphere') icospheres.push(obj.name);
   });
+  if (avatarMap.you) {
+    avatarMap.you.traverse(obj => {
+      if (!obj || !obj.isMesh) return;
+      const nm = obj.name || '';
+      if (nm.indexOf('GEO-body') === 0 || nm.indexOf('CLOTH-') === 0 || nm.indexOf('torso') >= 0 || nm.indexOf('head') >= 0) {
+        youBodyMeshes.push(nm);
+      }
+    });
+  }
   return {
     ready: roles.examiner.state === 'ready' && roles.partner.state === 'ready',
     settled: roles.examiner.state !== 'loading' && roles.partner.state !== 'loading',
     geoBodyCount: geoBodyObjects.length,
     geoBodyObjects,
     icosphereCount: icospheres.length,
+    youBodyMeshes,
     roles
   };
 }

@@ -632,13 +632,18 @@ def main():
             assert 0 < av_info["meshes"] <= 6, f"Desktop avatar {av_name} meshes over 6: {av_info}"
             assert av_info["fingers"] == 5, f"Desktop avatar {av_name} fingers != 5: {av_info}"
 
-        # SPK3D-9 desktop GLB avatar checks: >=2 GEO-body* meshes, zero Icosphere,
-        # seated height 1.26 +- 0.05 m (not 1.75 m standing), accessible DEF-spine.006 bone, zero GLB textures.
+        # SPK3D-9 / SPK3D-9b desktop GLB avatar checks:
+        # - exactly 2 GEO-body* meshes (examiner + partner, never candidate)
+        # - zero Icosphere, zero GLB textures
+        # - candidate ("you") has only first-person arms/hands, no body mesh
+        # - seated height of each avatar between 1.20 and 1.32 m, scale 1.0
+        # - at least one clothing material distinct from skin on each avatar
         glb1280 = dpg.evaluate(
             """() => {
                 const sc = window.SPK3D.__debug.scene();
                 const geoBodies = [];
                 const icospheres = [];
+                const youMeshes = [];
                 sc.traverse(o => {
                     if (!o || !o.name) return;
                     if (o.name.startsWith('GEO-body')) {
@@ -656,28 +661,53 @@ def main():
                     }
                     if (o.name === 'Icosphere') icospheres.push(o.name);
                 });
+                const youObj = sc.getObjectByName('you');
+                if (youObj) {
+                    youObj.traverse(o => {
+                        if (o && o.isMesh) youMeshes.push(o.name || '');
+                    });
+                }
                 const headBone = sc.getObjectByName('DEF-spine.006');
                 return {
                     dbg: window.SPK3D.__debug.glb(),
                     geoBodies,
                     icospheres,
+                    youMeshes,
                     headBoneFound: !!(headBone && headBone.isBone),
                 };
             }"""
         )
-        assert len(glb1280["geoBodies"]) >= 2, f"Expected >=2 GEO-body objects in desktop scene: {glb1280}"
+        assert len(glb1280["geoBodies"]) == 2 and glb1280["dbg"]["geoBodyCount"] == 2, (
+            f"Expected exactly 2 GEO-body* meshes in desktop scene: {glb1280}"
+        )
         assert glb1280["icospheres"] == [], f"Stray Icosphere meshes found: {glb1280}"
         assert glb1280["headBoneFound"] is True, f"DEF-spine.006 bone not accessible: {glb1280}"
+        assert glb1280["dbg"]["youBodyMeshes"] == [], f"Candidate unexpectedly has body meshes: {glb1280}"
+        assert not any(
+            m.startswith("GEO-body") or m.startswith("CLOTH-") or "torso" in m or "head" in m
+            for m in glb1280["youMeshes"]
+        ), f"Candidate must only have first-person arms/hands: {glb1280['youMeshes']}"
         for gb in glb1280["geoBodies"]:
             assert gb["isSkinnedMesh"] is True, gb
             assert gb["hasTextures"] is False, f"GLB unexpectedly brought textures: {gb}"
-            assert gb["height"] is not None and abs(gb["height"] - 1.26) <= 0.05, (
-                f"GLB avatar not seated at 1.26+-0.05m (standing is ~1.75m): {gb}"
+            assert gb["height"] is not None and 1.20 <= gb["height"] <= 1.32, (
+                f"GLB avatar seated height outside [1.20, 1.32] m: {gb}"
             )
         for role_name in ("examiner", "partner"):
             rinfo = glb1280["dbg"]["roles"][role_name]
             assert rinfo["mode"] == "glb" and rinfo["url"].endswith("_desktop.glb"), rinfo
             assert rinfo["bones"]["head"] and rinfo["bones"]["neck"] and rinfo["bones"]["jaw"], rinfo
+            assert rinfo["height"] is not None and 1.20 <= rinfo["height"] <= 1.32, rinfo
+            assert rinfo["scale"] == [1, 1, 1], f"Avatar {role_name} scale != 1.0: {rinfo}"
+            mats = rinfo.get("materials") or []
+            skin_colors = {m["color"] for m in mats if m["mesh"].startswith("GEO-body")}
+            cloth_mats = [
+                m for m in mats
+                if m["mesh"].startswith("CLOTH-") and m["color"] and m["color"] not in skin_colors
+            ]
+            assert len(cloth_mats) >= 1, (
+                f"Desktop avatar {role_name} missing clothing material distinct from skin: {mats}"
+            )
 
         # SPK3D-7b anatomy checks: candidate has >= 5 named finger meshes per side resting above tabletop;
         # examiner face exposes >= 3 identifiable named features (eyebrows, nose, lips) with real geometry.
@@ -1186,11 +1216,22 @@ def main():
             assert 0 < av_info["meshes"] <= 6, f"Phone avatar {av_name} meshes over 6: {av_info}"
             assert av_info["fingers"] == 0, f"Phone avatar {av_name} should have 0 fingers: {av_info}"
         glb390 = mpg.evaluate("() => window.SPK3D.__debug.glb()")
-        assert glb390 and glb390["geoBodyCount"] >= 2 and glb390["icosphereCount"] == 0, glb390
+        assert glb390 and glb390["geoBodyCount"] == 2 and glb390["icosphereCount"] == 0, glb390
+        assert glb390["youBodyMeshes"] == [], f"Phone candidate unexpectedly has body meshes: {glb390}"
         for role_name in ("examiner", "partner"):
             rinfo = glb390["roles"][role_name]
             assert rinfo["mode"] == "glb" and rinfo["url"].endswith("_phone.glb"), rinfo
-            assert rinfo["height"] is not None and abs(rinfo["height"] - 1.26) <= 0.05, rinfo
+            assert rinfo["height"] is not None and 1.20 <= rinfo["height"] <= 1.32, rinfo
+            assert rinfo["scale"] == [1, 1, 1], f"Phone avatar {role_name} scale != 1.0: {rinfo}"
+            mats = rinfo.get("materials") or []
+            skin_colors = {m["color"] for m in mats if m["mesh"].startswith("GEO-body")}
+            cloth_mats = [
+                m for m in mats
+                if m["mesh"].startswith("CLOTH-") and m["color"] and m["color"] not in skin_colors
+            ]
+            assert len(cloth_mats) >= 1, (
+                f"Phone avatar {role_name} missing clothing material distinct from skin: {mats}"
+            )
         anat390 = mpg.evaluate("() => window.SPK3D.__debug.anatomy()")
         assert len(anat390["you"]["leftFingers"]) >= 5 and len(anat390["you"]["rightFingers"]) >= 5, anat390["you"]
         ex_feats_m = {f["name"]: f for f in anat390["examiner"]["features"]}
@@ -1761,7 +1802,13 @@ def main():
                 assert abs(fem_head_ratio - (1.0 / 7.5)) / (1.0 / 7.5) <= 0.15, (fem_head_ratio, fem_st)
                 assert 0 < fem_stats["tris"] <= 20000 and 0 < fem_stats["meshes"] <= 6 and fem_stats["fingers"] == 5, fem_stats
                 assert fem_glb["mode"] == "glb" and fem_glb["url"].endswith("female_desktop.glb"), fem_glb
-                assert fem_glb["height"] is not None and abs(fem_glb["height"] - 1.26) <= 0.05, fem_glb
+                assert fem_glb["height"] is not None and 1.20 <= fem_glb["height"] <= 1.32, fem_glb
+                fem_mats = fem_glb.get("materials") or []
+                fem_skin = {m["color"] for m in fem_mats if m["mesh"].startswith("GEO-body")}
+                assert any(
+                    m["mesh"].startswith("CLOTH-") and m["color"] and m["color"] not in fem_skin
+                    for m in fem_mats
+                ), f"Female avatar missing clothing material distinct from skin: {fem_mats}"
                 results["female_proportions"] = {"state": fem_st, "stats": fem_stats, "glb": fem_glb}
 
                 # Drag left (-260 px) to frame female partner Sophie for screenshot.
