@@ -28,7 +28,7 @@ const MOUTH_RELEASE_S = 0.13;
 const BLINK_MIN_S = 4.0;
 const BLINK_MAX_S = 5.0;
 const BLINK_HALF_S = 0.12;
-const EYELID_OPEN_X = 0.34;
+const EYELID_OPEN_X = 0.42;
 const EYELID_CLOSED_X = -0.38;
 const SILENCE_FLOOR = 4;
 const SILENCE_TIMEOUT_S = 0.4;
@@ -1251,7 +1251,9 @@ function appendWristTransition(targetItems, cuffEnd, palmPos, yawRad, scale, des
 
 // Build anatomical hand geometry split into palm items and 5 named finger item arrays.
 // Local space: y = 0 is table resting plane, -Z points forward, -side*X is medial (thumb side).
-function buildHandPartLists(side, palmPos, yawRad, scale, desktop, skinHex, detailed) {
+// Supports prominent male knuckles, nail beds (lecho ungueal), dorsal knuckle creases, and opposable thumb.
+function buildHandPartLists(side, palmPos, yawRad, scale, desktop, skinHex, detailed, isMale) {
+  const male = isMale === undefined ? true : Boolean(isMale);
   const baseM = makeMatrix(palmPos.x, palmPos.y, palmPos.z, 0, yawRad, 0);
   const loc = (px, py, pz, rx, ry, rz, sx, sy, sz) =>
     new THREE.Matrix4().multiplyMatrices(
@@ -1259,13 +1261,16 @@ function buildHandPartLists(side, palmPos, yawRad, scale, desktop, skinHex, deta
       makeMatrix(px * scale, py * scale, pz * scale, rx || 0, ry || 0, rz || 0, sx, sy, sz)
     );
   const ptWorld = (x, y, z) => new THREE.Vector3(x * scale, y * scale, z * scale).applyMatrix4(baseM);
-  const shadeHex = tintHex(skinHex, -9);
-  const knuckleHex = tintHex(skinHex, -5);
-  const nailHex = tintHex(skinHex, 10);
-  const rSegs = detailed ? (desktop ? 6 : 4) : 4;
+  const shadeHex = tintHex(skinHex, -10);
+  const creaseHex = tintHex(skinHex, -22);
+  const knuckleHex = tintHex(skinHex, male ? -7 : -4);
+  const nailBedHex = tintHex(skinHex, 16);
+  const nailFoldHex = tintHex(skinHex, -15);
+  const rSegs = detailed ? (desktop ? 7 : 5) : (desktop ? 6 : 4);
   const cSegs = detailed ? (desktop ? 2 : 1) : 1;
-  const jSegsW = detailed ? (desktop ? 6 : 4) : 4;
-  const jSegsH = detailed ? (desktop ? 4 : 3) : 3;
+  const jSegsW = detailed ? (desktop ? 7 : 4) : (desktop ? 6 : 4);
+  const jSegsH = detailed ? (desktop ? 5 : 3) : (desktop ? 4 : 3);
+  const knBoost = male ? 1.24 : 1.02;
 
   const palmItems = [
     {
@@ -1273,31 +1278,50 @@ function buildHandPartLists(side, palmPos, yawRad, scale, desktop, skinHex, deta
       matrix: baseM.clone(),
       color: skinHex
     },
-    // Subtle thenar eminence & thumb-web muscle pad blending thumb smoothly into palm side
+    // Muscular thenar eminence & thumb-web pad for opposable thumb
     {
       geo: new THREE.SphereGeometry(1, jSegsW, jSegsH),
-      matrix: loc(-side * 0.027, 0.0120, 0.005, 0, side * 0.34, 0, 0.0175 * scale, 0.0098 * scale, 0.026 * scale),
+      matrix: loc(-side * 0.027, 0.0124, 0.005, 0, side * 0.34, 0, 0.0185 * scale, 0.0102 * scale, 0.027 * scale),
+      color: shadeHex
+    },
+    // Hypothenar lateral heel pad
+    {
+      geo: new THREE.SphereGeometry(1, jSegsW, jSegsH),
+      matrix: loc(side * 0.028, 0.0114, 0.010, 0, -side * 0.14, 0, 0.0135 * scale, 0.0092 * scale, 0.024 * scale),
       color: shadeHex
     }
   ];
 
+  // Subtle dorsal metacarpal tendon lines (more defined on male hands)
+  if (desktop) {
+    const tendonX = [-0.024, -0.008, 0.008, 0.022];
+    for (let t = 0; t < tendonX.length; t++) {
+      const tx = side * tendonX[t];
+      palmItems.push({
+        geo: new THREE.CapsuleGeometry((male ? 0.0022 : 0.0014) * scale, 0.036 * scale, 1, 4),
+        matrix: loc(tx, 0.0218, -0.004, Math.PI * 0.5, -tx * 1.4, 0, 1.0, 1.0, 0.52),
+        color: knuckleHex
+      });
+    }
+  }
+
   // 4 fingers (index -> pinky from medial -side*X to lateral +side*X):
-  // Knuckle + 2 tapered phalanges + PIP joint, staggered lengths, clear separation, gentle downward resting curve
+  // Marked MCP knuckle + proximal phalanx + PIP joint with dorsal creases + middle/distal phalanx + nail bed
   const fingerSpecs = [
-    { name: 'index',  x: -side * 0.0290, z0: -0.036, y0: 0.0176, splay:  side * 0.060, l1: 0.034, l2: 0.028, r0: 0.0070, r1: 0.0063, r2: 0.0050, a1: 0.11, a2: 0.25 },
-    { name: 'middle', x: -side * 0.0098, z0: -0.038, y0: 0.0190, splay:  side * 0.015, l1: 0.037, l2: 0.030, r0: 0.0073, r1: 0.0066, r2: 0.0052, a1: 0.11, a2: 0.25 },
-    { name: 'ring',   x:  side * 0.0098, z0: -0.036, y0: 0.0180, splay: -side * 0.035, l1: 0.032, l2: 0.025, r0: 0.0068, r1: 0.0061, r2: 0.0048, a1: 0.11, a2: 0.25 },
-    { name: 'pinky',  x:  side * 0.0278, z0: -0.031, y0: 0.0158, splay: -side * 0.095, l1: 0.024, l2: 0.019, r0: 0.0060, r1: 0.0053, r2: 0.0044, a1: 0.10, a2: 0.24 }
+    { name: 'index',  x: -side * 0.0290, z0: -0.036, y0: 0.0178, splay:  side * 0.060, l1: 0.034, l2: 0.028, r0: 0.0072, r1: 0.0064, r2: 0.0051, a1: 0.10, a2: 0.24 },
+    { name: 'middle', x: -side * 0.0098, z0: -0.038, y0: 0.0192, splay:  side * 0.015, l1: 0.037, l2: 0.030, r0: 0.0075, r1: 0.0067, r2: 0.0053, a1: 0.10, a2: 0.24 },
+    { name: 'ring',   x:  side * 0.0098, z0: -0.036, y0: 0.0182, splay: -side * 0.035, l1: 0.032, l2: 0.025, r0: 0.0070, r1: 0.0062, r2: 0.0049, a1: 0.10, a2: 0.24 },
+    { name: 'pinky',  x:  side * 0.0278, z0: -0.031, y0: 0.0160, splay: -side * 0.095, l1: 0.024, l2: 0.019, r0: 0.0062, r1: 0.0054, r2: 0.0045, a1: 0.09, a2: 0.23 }
   ];
 
   const fingers = {};
   for (let i = 0; i < fingerSpecs.length; i++) {
     const f = fingerSpecs[i];
     const items = [];
-    // MCP knuckle ridge at base of finger
+    // Prominent MCP knuckle ridge at base of finger
     items.push({
-      geo: new THREE.SphereGeometry(f.r0 * 1.12 * scale, jSegsW, jSegsH),
-      matrix: loc(f.x, f.y0 + 0.0012, f.z0 + 0.001, 0, 0, 0, 1.0, 0.88, 1.05),
+      geo: new THREE.SphereGeometry(f.r0 * 1.12 * knBoost * scale, jSegsW, jSegsH),
+      matrix: loc(f.x, f.y0 + (male ? 0.0020 : 0.0011), f.z0 + 0.001, 0, 0, 0, 1.04, 0.90, 1.06),
       color: knuckleHex
     });
 
@@ -1307,89 +1331,133 @@ function buildHandPartLists(side, palmPos, yawRad, scale, desktop, skinHex, deta
     const pipZ = f.z0 - Math.cos(f.splay) * f.l1 * Math.cos(f.a1);
     const p1 = ptWorld(pipX, pipY, pipZ);
 
+    const dipFrac = 0.56;
     const tipX = pipX - Math.sin(f.splay * 0.85) * f.l2 * Math.cos(f.a2);
     const tipY = pipY - Math.sin(f.a2) * f.l2;
     const tipZ = pipZ - Math.cos(f.splay * 0.85) * f.l2 * Math.cos(f.a2);
+    const dipX = pipX + (tipX - pipX) * dipFrac;
+    const dipY = pipY + (tipY - pipY) * dipFrac;
+    const dipZ = pipZ + (tipZ - pipZ) * dipFrac;
     const p2 = ptWorld(tipX, tipY, tipZ);
 
     // Phalanx 1 (proximal)
     const seg1 = makeLimbSegment(p0, p1, f.r0 * scale, f.r1 * scale, rSegs, cSegs, 0);
     items.push({ geo: seg1.geo, matrix: seg1.matrix, color: skinHex });
 
-    // PIP joint bump (subtle crease definition)
+    // PIP knuckle joint bump
     items.push({
-      geo: new THREE.SphereGeometry(f.r1 * 1.04 * scale, jSegsW, jSegsH),
-      matrix: loc(pipX, pipY + 0.0006, pipZ, 0, 0, 0, 1.0, 0.90, 1.0),
-      color: shadeHex
+      geo: new THREE.SphereGeometry(f.r1 * 1.06 * (male ? 1.12 : 1.0) * scale, jSegsW, jSegsH),
+      matrix: loc(pipX, pipY + 0.0008, pipZ, 0, 0, 0, 1.04, 0.90, 1.02),
+      color: knuckleHex
     });
 
-    // Phalanx 2 (distal + fingertip pad resting cleanly on table)
+    // Dorsal PIP & DIP knuckle creases (pliegues de nudillos) on desktop
+    if (desktop) {
+      for (let c = -1; c <= 1; c += 2) {
+        items.push({
+          geo: new THREE.CapsuleGeometry(0.00075 * scale, f.r1 * 1.35 * scale, 1, 4),
+          matrix: loc(pipX, pipY + f.r1 * 0.96, pipZ + c * 0.0017, 0, f.splay, Math.PI * 0.5, 1.0, 1.0, 0.65),
+          color: creaseHex
+        });
+      }
+      items.push({
+        geo: new THREE.CapsuleGeometry(0.00065 * scale, f.r2 * 1.25 * scale, 1, 4),
+        matrix: loc(dipX, dipY + f.r2 * 0.96, dipZ, 0, f.splay, Math.PI * 0.5, 1.0, 1.0, 0.65),
+        color: creaseHex
+      });
+    }
+
+    // Phalanx 2 (middle + distal fingertip pad resting cleanly above table)
     const seg2 = makeLimbSegment(p1, p2, f.r1 * scale, f.r2 * scale, rSegs, cSegs, 0);
     items.push({ geo: seg2.geo, matrix: seg2.matrix, color: skinHex });
 
-    if (detailed && desktop) {
-      // Subtle fingernail highlight on dorsal tip for close-up readability
+    // Sculpted nail bed (lecho ungueal) + proximal cuticle rim on dorsal fingertip (desktop)
+    if (desktop) {
+      const nailY = tipY + f.r2 * 0.86;
+      const nailZ = tipZ + f.r2 * 0.34;
+      // Subtle recessed proximal nail-fold rim
       items.push({
-        geo: new THREE.BoxGeometry(f.r2 * 1.35 * scale, f.r2 * 0.28 * scale, f.r2 * 1.55 * scale),
-        matrix: loc(tipX, tipY + f.r2 * 0.84, tipZ + f.r2 * 0.35, -f.a2, f.splay, 0),
-        color: nailHex
+        geo: new THREE.BoxGeometry(f.r2 * 1.44 * scale, f.r2 * 0.24 * scale, f.r2 * 0.34 * scale),
+        matrix: loc(tipX, nailY + 0.0001, nailZ + f.r2 * 0.82, -f.a2, f.splay, 0),
+        color: nailFoldHex
+      });
+      // Curved nail plate
+      items.push({
+        geo: new THREE.CylinderGeometry(f.r2 * 0.72 * scale, f.r2 * 0.76 * scale, f.r2 * 1.52 * scale, 6, 1, false, -Math.PI * 0.42, Math.PI * 0.84),
+        matrix: loc(tipX, nailY - f.r2 * 0.44, nailZ, Math.PI * 0.5 - f.a2, f.splay, 0, 1.0, 1.0, 0.82),
+        color: nailBedHex
       });
     }
 
     fingers[f.name] = items;
   }
 
-  // 5th digit: Opposable thumb (2 segments) emerging laterally from medial side of palm (-side*X)
+  // 5th digit: Opposable thumb (pulgar opositor) emerging laterally & slightly rotated from medial palm
   const thumbItems = [];
   const tBaseX = -side * 0.032;
-  const tBaseY = 0.0150;
+  const tBaseY = 0.0156;
   const tBaseZ = 0.006;
-  const tIpX = -side * 0.0535;
-  const tIpY = 0.0120;
+  const tIpX = -side * 0.0545;
+  const tIpY = 0.0124;
   const tIpZ = -0.017;
-  const tTipX = -side * 0.0630;
-  const tTipY = 0.0085;
+  const tTipX = -side * 0.0640;
+  const tTipY = 0.0088;
   const tTipZ = -0.041;
 
   thumbItems.push({
-    geo: new THREE.SphereGeometry(0.0086 * scale, jSegsW, jSegsH),
-    matrix: loc(tBaseX, tBaseY, tBaseZ, 0, 0, 0, 1.05, 0.88, 1.15),
+    geo: new THREE.SphereGeometry(0.0088 * (male ? 1.12 : 1.0) * scale, jSegsW, jSegsH),
+    matrix: loc(tBaseX, tBaseY, tBaseZ, 0, 0, 0, 1.05, 0.90, 1.15),
     color: knuckleHex
   });
   const tSeg1 = makeLimbSegment(
     ptWorld(tBaseX, tBaseY, tBaseZ),
     ptWorld(tIpX, tIpY, tIpZ),
-    0.0084 * scale,
-    0.0073 * scale,
+    0.0086 * scale,
+    0.0075 * scale,
     rSegs,
     cSegs,
     0
   );
   thumbItems.push({ geo: tSeg1.geo, matrix: tSeg1.matrix, color: skinHex });
   thumbItems.push({
-    geo: new THREE.SphereGeometry(0.0075 * scale, jSegsW, jSegsH),
-    matrix: loc(tIpX, tIpY + 0.0005, tIpZ, 0, 0, 0, 1.0, 0.90, 1.0),
-    color: shadeHex
+    geo: new THREE.SphereGeometry(0.0077 * (male ? 1.10 : 1.0) * scale, jSegsW, jSegsH),
+    matrix: loc(tIpX, tIpY + 0.0006, tIpZ, 0, 0, 0, 1.04, 0.90, 1.02),
+    color: knuckleHex
   });
+  if (desktop) {
+    thumbItems.push({
+      geo: new THREE.CapsuleGeometry(0.0008 * scale, 0.010 * scale, 1, 4),
+      matrix: loc(tIpX, tIpY + 0.0074, tIpZ, 0, side * 0.56, Math.PI * 0.5, 1.0, 1.0, 0.65),
+      color: creaseHex
+    });
+  }
   const tSeg2 = makeLimbSegment(
     ptWorld(tIpX, tIpY, tIpZ),
     ptWorld(tTipX, tTipY, tTipZ),
-    0.0072 * scale,
-    0.0056 * scale,
+    0.0074 * scale,
+    0.0058 * scale,
     rSegs,
     cSegs,
     0
   );
   thumbItems.push({ geo: tSeg2.geo, matrix: tSeg2.matrix, color: skinHex });
+  if (desktop) {
+    // Angled opposable thumbnail bed
+    thumbItems.push({
+      geo: new THREE.BoxGeometry(0.0096 * scale, 0.0018 * scale, 0.0098 * scale),
+      matrix: loc(tTipX + side * 0.0010, tTipY + 0.0050, tTipZ + 0.0030, -0.14, side * 0.42, -side * 0.24),
+      color: nailBedHex
+    });
+  }
   fingers.thumb = thumbItems;
 
   return { palmItems, fingers };
 }
 
 // Append a procedural hand into targetItems (used by seated avatars):
-// - desktop: sculpted curved palm + 5 anatomical fingers (4 staggered + opposable thumb)
-// - phone: simplified mitten hand (palm + finger blade + thumb nub, 0 individual fingers)
-function appendHandItems(targetItems, side, palmPos, yawRad, scale, desktop, skinHex) {
+// - desktop: sculpted curved palm + 5 anatomical fingers (4 staggered + opposable thumb + nail beds + creases)
+// - phone: simplified mitten hand (palm + finger blade + opposable thumb nub, 0 individual fingers)
+function appendHandItems(targetItems, side, palmPos, yawRad, scale, desktop, skinHex, isMale) {
   if (!desktop) {
     const baseM = makeMatrix(palmPos.x, palmPos.y, palmPos.z, 0, yawRad, 0);
     const loc = (px, py, pz, rx, ry, rz, sx, sy, sz) =>
@@ -1418,7 +1486,7 @@ function appendHandItems(targetItems, side, palmPos, yawRad, scale, desktop, ski
     return;
   }
 
-  const parts = buildHandPartLists(side, palmPos, yawRad, scale, true, skinHex, false);
+  const parts = buildHandPartLists(side, palmPos, yawRad, scale, true, skinHex, false, isMale);
   for (let i = 0; i < parts.palmItems.length; i++) targetItems.push(parts.palmItems[i]);
   const order = ['thumb', 'index', 'middle', 'ring', 'pinky'];
   for (let k = 0; k < order.length; k++) {
@@ -1440,109 +1508,327 @@ function countItemTriangles(items) {
   return tris;
 }
 
-// Build a single continuous sculpted head mesh (smooth cranium, temples, orbital recesses,
-// brow ridge, cheekbones, tapering jaw and defined chin) with subtle per-vertex AO/warmth.
+// Pure-Three tapered swept ribbon/lock generator with radial head-outward alignment & underside self-shadow.
+// Used for layered hair locks (mechones), volumetric eyebrow tufts, curled lashes, ear helix, and lapels.
+function createSweptLockGeometry(points, widthStart, widthMid, widthEnd, thickStart, thickMid, thickEnd, lenSegs, radSegs, rootHex, midHex, tipHex, centerRef, underShadeAmt) {
+  const curve = new THREE.CatmullRomCurve3(points);
+  const segL = Math.max(3, lenSegs || 6);
+  const segR = Math.max(4, radSegs || 6);
+  const ringVerts = segR + 1;
+  const totalVerts = (segL + 1) * ringVerts + 2; // +2 endcap centers
+  const positions = new Float32Array(totalVerts * 3);
+  const colors = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+
+  const cRoot = new THREE.Color(rootHex);
+  const cMid = new THREE.Color(midHex);
+  const cTip = new THREE.Color(tipHex);
+  const tmpCol = new THREE.Color();
+  const cRef = centerRef || new THREE.Vector3(0, 0.13, 0.005);
+  const shadeAmt = underShadeAmt === undefined ? 0.24 : underShadeAmt;
+
+  const p = new THREE.Vector3();
+  const tan = new THREE.Vector3();
+  const out = new THREE.Vector3();
+  const side = new THREE.Vector3();
+  const prevOut = new THREE.Vector3(0, 1, 0);
+
+  let vIdx = 0;
+  for (let i = 0; i <= segL; i++) {
+    const t = i / segL;
+    curve.getPoint(t, p);
+    curve.getTangent(t, tan).normalize();
+
+    out.subVectors(p, cRef);
+    out.addScaledVector(tan, -out.dot(tan));
+    if (out.lengthSq() < 1e-6) {
+      out.copy(prevOut);
+      out.addScaledVector(tan, -out.dot(tan));
+      if (out.lengthSq() < 1e-6) out.set(0, 0, -1);
+    }
+    out.normalize();
+    if (i > 0 && out.dot(prevOut) < 0) out.negate();
+    prevOut.copy(out);
+    side.crossVectors(tan, out).normalize();
+
+    // Smooth quadratic width & thickness taper along t
+    const w = t < 0.5
+      ? widthStart + (widthMid - widthStart) * (t * 2)
+      : widthMid + (widthEnd - widthMid) * ((t - 0.5) * 2);
+    const th = t < 0.5
+      ? thickStart + (thickMid - thickStart) * (t * 2)
+      : thickMid + (thickEnd - thickMid) * ((t - 0.5) * 2);
+
+    if (t < 0.5) tmpCol.copy(cRoot).lerp(cMid, t * 2);
+    else tmpCol.copy(cMid).lerp(cTip, (t - 0.5) * 2);
+
+    for (let j = 0; j <= segR; j++) {
+      const a = (j / segR) * Math.PI * 2;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      const vx = p.x + side.x * (ca * w) + out.x * (sa * th);
+      const vy = p.y + side.y * (ca * w) + out.y * (sa * th);
+      const vz = p.z + side.z * (ca * w) + out.z * (sa * th);
+      positions[vIdx * 3] = vx;
+      positions[vIdx * 3 + 1] = vy;
+      positions[vIdx * 3 + 2] = vz;
+      uvs[vIdx * 2] = j / segR;
+      uvs[vIdx * 2 + 1] = t;
+
+      // Darken underside (sa < 0) facing scalp for natural self-shadow
+      const under = sa < 0 ? (1.0 - shadeAmt * (-sa)) : (1.0 + 0.04 * sa);
+      colors[vIdx * 3] = clamp(tmpCol.r * under, 0, 1);
+      colors[vIdx * 3 + 1] = clamp(tmpCol.g * under, 0, 1);
+      colors[vIdx * 3 + 2] = clamp(tmpCol.b * under, 0, 1);
+      vIdx++;
+    }
+  }
+
+  // Start & end cap centers
+  const startCapIdx = vIdx;
+  curve.getPoint(0, p);
+  positions[vIdx * 3] = p.x;
+  positions[vIdx * 3 + 1] = p.y;
+  positions[vIdx * 3 + 2] = p.z;
+  colors[vIdx * 3] = cRoot.r * 0.85;
+  colors[vIdx * 3 + 1] = cRoot.g * 0.85;
+  colors[vIdx * 3 + 2] = cRoot.b * 0.85;
+  vIdx++;
+
+  const endCapIdx = vIdx;
+  curve.getPoint(1, p);
+  positions[vIdx * 3] = p.x;
+  positions[vIdx * 3 + 1] = p.y;
+  positions[vIdx * 3 + 2] = p.z;
+  colors[vIdx * 3] = cTip.r;
+  colors[vIdx * 3 + 1] = cTip.g;
+  colors[vIdx * 3 + 2] = cTip.b;
+  vIdx++;
+
+  const indices = [];
+  for (let i = 0; i < segL; i++) {
+    const row0 = i * ringVerts;
+    const row1 = (i + 1) * ringVerts;
+    for (let j = 0; j < segR; j++) {
+      const a = row0 + j;
+      const b = row1 + j;
+      const c = row1 + j + 1;
+      const d = row0 + j + 1;
+      indices.push(a, b, c, a, c, d);
+    }
+  }
+  // End caps
+  for (let j = 0; j < segR; j++) {
+    indices.push(startCapIdx, j + 1, j);
+    const lastRow = segL * ringVerts;
+    indices.push(endCapIdx, lastRow + j, lastRow + j + 1);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// High-resolution sculpted craniofacial mesh with strong geometric sexual dimorphism:
+// - Male: flatter forehead, pronounced occiput, prominent supraorbital brow ridge, wide angular
+//   mandible with visible gonial angle, square prominent chin, lean buccal plane, warm facial AO.
+// - Female: softer vertical forehead, higher fuller cheekbones, narrower tapering jaw, softer chin.
 function createSculptedHeadGeometry(isFemale, fScale, desktop, skinHex) {
-  const segW = desktop ? 18 : 12;
-  const segH = desktop ? 13 : 9;
+  const segW = desktop ? 40 : 22;
+  const segH = desktop ? 30 : 16;
   const geo = new THREE.SphereGeometry(1, segW, segH);
   const pos = geo.attributes.position;
   const cols = new Float32Array(pos.count * 3);
   const baseCol = new THREE.Color(skinHex);
   const tmpCol = new THREE.Color();
 
-  const skullCy = 0.132;
-  const rx = isFemale ? 0.073 : 0.077;
-  const ry = 0.088;
-  const rz = isFemale ? 0.085 : 0.088;
-  const eyeX = 0.0275;
-  const eyeY = 0.128;
+  const skullCy = isFemale ? 0.132 : 0.130;
+  const rx = isFemale ? 0.073 : 0.079;
+  const ry = isFemale ? 0.087 : 0.091;
+  const rz = isFemale ? 0.085 : 0.092;
+  const eyeX = isFemale ? 0.0268 : 0.0285;
+  const eyeY = isFemale ? 0.130 : 0.128;
 
   for (let i = 0; i < pos.count; i++) {
     const ux = pos.getX(i);
     const uy = pos.getY(i);
     const uz = pos.getZ(i);
+    const ax = Math.abs(ux);
+    const sx = Math.sign(ux);
 
     let x = ux * rx;
     let y = skullCy + uy * ry;
     let z = 0.004 + uz * rz;
 
-    // Lower face jaw-to-chin taper (smooth continuous oval, zero primitive seams)
-    if (uy < 0.08) {
-      const tLow = clamp((0.08 - uy) / 1.08, 0, 1);
-      const jawTaper = 1.0 - (isFemale ? 0.34 : 0.25) * Math.pow(tLow, 1.32);
-      x *= jawTaper;
-      // Subtle masculine jaw angle fullness around mid-lower sides
-      if (!isFemale && uz < 0.15) {
-        const jawCorner = Math.exp(-Math.pow((uy + 0.48) / 0.22, 2)) * Math.exp(-Math.pow((Math.abs(ux) - 0.72) / 0.28, 2));
-        x += Math.sign(ux) * 0.0042 * jawCorner;
+    // 1. Cranial vault sexual dimorphism (flatter male forehead + pronounced male occiput)
+    if (!isFemale) {
+      // Flatter, slightly broader planar male forehead above brow ridge
+      if (uy > 0.20 && uz < -0.15) {
+        const fhMask = clamp((uy - 0.20) / 0.65, 0, 1) * clamp((-uz - 0.15) / 0.85, 0, 1);
+        z += 0.0052 * fhMask * Math.exp(-Math.pow(ax / 0.70, 2));
+        x += sx * 0.0024 * fhMask * Math.exp(-Math.pow((ax - 0.55) / 0.25, 2));
       }
-      // Pull lower face & chin forward slightly so chin overhangs neck cleanly
-      if (uz < 0.05) {
-        const frontMask = clamp((-uz + 0.05) / 1.05, 0, 1);
-        const chinForward = Math.exp(-Math.pow((uy + 0.68) / 0.36, 2)) * Math.pow(frontMask, 1.3);
-        z -= (isFemale ? 0.0115 : 0.0135) * chinForward;
-        // Slight pointed softness on chin tip
-        const chinTip = Math.exp(-Math.pow((uy + 0.92) / 0.16, 2)) * Math.exp(-Math.pow(ux / 0.35, 2)) * frontMask;
-        z -= 0.0040 * chinTip;
+      // Pronounced occipital bun / back skull contour
+      if (uz > 0.25) {
+        const occMask = clamp((uz - 0.25) / 0.75, 0, 1) * Math.exp(-Math.pow((uy - 0.02) / 0.44, 2));
+        z += 0.0085 * occMask;
       }
-      // Tuck rear occipital base smoothly inward toward neck
-      if (uz > 0.10) {
-        const backMask = clamp((uz - 0.10) / 0.90, 0, 1);
-        z -= 0.014 * Math.pow(tLow, 1.2) * backMask;
+    } else {
+      // Slightly gentler vertical female forehead & rounder upper vault
+      if (uy > 0.24 && uz < -0.20) {
+        const fhF = clamp((uy - 0.24) / 0.65, 0, 1) * clamp((-uz - 0.20) / 0.80, 0, 1);
+        z -= 0.0018 * fhF * Math.exp(-Math.pow(ax / 0.55, 2));
       }
     }
 
-    // Subtle facial sculpting on front hemisphere (uz < 0)
+    // 2. Lower face: mandible width, visible male gonial angle, square chin vs narrow soft female jaw
+    let jawShadow = 0;
+    let beardPlaneShade = 0;
+    if (uy < 0.12) {
+      const tLow = clamp((0.12 - uy) / 1.12, 0, 1);
+      // Male keeps broader jaw lower down; female tapers smoothly to delicate chin
+      const jawTaper = isFemale
+        ? (1.0 - 0.37 * Math.pow(tLow, 1.24))
+        : (1.0 - 0.17 * Math.pow(tLow, 1.58));
+      x *= jawTaper;
+
+      if (!isFemale) {
+        // Pronounced masculine gonial angle (posterior-lateral jaw corner visible in front & 3/4 view)
+        const gonial = Math.exp(-Math.pow((uy + 0.54) / 0.20, 2)) *
+                       Math.exp(-Math.pow((ax - 0.76) / 0.24, 2)) *
+                       clamp((0.38 - uz) / 0.85, 0, 1);
+        x += sx * 0.0092 * gonial;
+        y -= 0.0038 * gonial;
+        z -= 0.0022 * gonial;
+
+        // Crisp square male mandibular ramus ridge connecting gonial corner to square chin
+        const jawLine = Math.exp(-Math.pow((uy + 0.68) / 0.16, 2)) *
+                        clamp((-uz + 0.22) / 0.95, 0, 1) *
+                        Math.exp(-Math.pow((ax - 0.46) / 0.34, 2));
+        x += sx * 0.0052 * jawLine;
+        z -= 0.0046 * jawLine;
+      }
+
+      // Chin projection & mental shape
+      if (uz < 0.10) {
+        const frontMask = clamp((-uz + 0.10) / 1.10, 0, 1);
+        if (!isFemale) {
+          // Broad, square, forward-projected male chin (mental protuberance)
+          const chinBroad = Math.exp(-Math.pow((uy + 0.76) / 0.24, 2)) *
+                            Math.exp(-Math.pow(ax / 0.44, 4)) * Math.pow(frontMask, 1.25);
+          z -= 0.0175 * chinBroad;
+          y -= 0.0030 * chinBroad;
+          // Square chin corner shoulders at |x| ~ 0.016
+          const chinCorner = Math.exp(-Math.pow((uy + 0.82) / 0.16, 2)) *
+                             Math.exp(-Math.pow((ax - 0.24) / 0.16, 2)) * frontMask;
+          x += sx * 0.0042 * chinCorner;
+          z -= 0.0042 * chinCorner;
+          // Crisp mentolabial groove right below lower lip
+          const cleft = Math.exp(-Math.pow((y - 0.064) / 0.0065, 2)) *
+                        Math.exp(-Math.pow(x / 0.022, 2)) * Math.pow(frontMask, 1.4);
+          z += 0.0036 * cleft;
+          // Subtle mature lower-face plane contrast (clean-shaven masculine jaw definition)
+          beardPlaneShade = Math.exp(-Math.pow((uy + 0.62) / 0.30, 2)) *
+                            clamp((-uz + 0.20) / 1.0, 0, 1) * 0.55;
+        } else {
+          // Soft, narrow, gently rounded female chin
+          const chinF = Math.exp(-Math.pow((uy + 0.74) / 0.30, 2)) *
+                        Math.exp(-Math.pow(ax / 0.32, 2)) * Math.pow(frontMask, 1.35);
+          z -= 0.0110 * chinF;
+          const chinTipF = Math.exp(-Math.pow((uy + 0.90) / 0.15, 2)) *
+                           Math.exp(-Math.pow(ax / 0.24, 2)) * frontMask;
+          z -= 0.0032 * chinTipF;
+        }
+      }
+
+      // Submental tuck & rear occipital base cleanly meeting the neck
+      if (uz > 0.12) {
+        const backMask = clamp((uz - 0.12) / 0.88, 0, 1);
+        z -= (isFemale ? 0.014 : 0.017) * Math.pow(tLow, 1.2) * backMask;
+      }
+      if (uy < -0.78) {
+        jawShadow = clamp((-uy - 0.78) / 0.22, 0, 1);
+      }
+    }
+
+    // 3. Facial planes on front hemisphere (brow ridge, orbits, cheekbones, buccal hollow, philtrum)
     let socketShade = 0;
     let cheekWarmth = 0;
-    let jawShade = 0;
+    let browUnderShade = 0;
+    let foldShade = 0;
 
-    if (uz < 0.05) {
-      const frontW = clamp((-uz) / 0.95, 0, 1);
-      // Gentle temple hollowing at sides above eyes
-      const temple = Math.exp(-Math.pow((Math.abs(ux) - 0.80) / 0.22, 2)) *
-                     Math.exp(-Math.pow((uy - 0.16) / 0.24, 2)) * frontW;
-      x -= Math.sign(ux) * 0.0026 * temple;
+    if (uz < 0.12) {
+      const frontW = clamp((-uz + 0.05) / 1.0, 0, 1);
 
-      // Smooth orbital eye sockets so eyeballs nest naturally inside the face
-      const dxEye = (Math.abs(x) - eyeX) / 0.0165;
-      const dyEye = (y - eyeY) / 0.0130;
-      const orbit = Math.exp(-(dxEye * dxEye + dyEye * dyEye)) * Math.pow(frontW, 1.5);
-      z += 0.0085 * orbit;
+      // Temple hollowing lateral to forehead/brows
+      const temple = Math.exp(-Math.pow((ax - 0.82) / 0.18, 2)) *
+                     Math.exp(-Math.pow((uy - 0.18) / 0.22, 2)) * frontW;
+      x -= sx * (isFemale ? 0.0024 : 0.0036) * temple;
+
+      // Deep sculpted orbital eye sockets
+      const dxEye = (Math.abs(x) - eyeX) / (isFemale ? 0.0168 : 0.0172);
+      const dyEye = (y - eyeY) / (isFemale ? 0.0132 : 0.0124);
+      const orbit = Math.exp(-(dxEye * dxEye + dyEye * dyEye)) * Math.pow(frontW, 1.45);
+      z += (isFemale ? 0.0098 : 0.0118) * orbit;
       socketShade = orbit;
 
-      // Subtle supraorbital brow ridge just above the sockets
-      const brow = Math.exp(-Math.pow((y - 0.146) / 0.011, 2)) *
-                   Math.exp(-Math.pow(x / 0.044, 2)) * Math.pow(frontW, 1.4);
-      z -= (isFemale ? 0.0024 : 0.0040) * brow;
+      // Supraorbital brow ridge & glabella relief (strongly pronounced on male, gentle on female)
+      const browY = isFemale ? 0.147 : 0.143;
+      const brow = Math.exp(-Math.pow((y - browY) / (isFemale ? 0.010 : 0.0095), 2)) *
+                   Math.exp(-Math.pow(x / (isFemale ? 0.044 : 0.050), 2)) * Math.pow(frontW, 1.35);
+      z -= (isFemale ? 0.0020 : 0.0076) * brow;
+      // Shadow right beneath the overhanging male brow ridge
+      if (!isFemale) {
+        browUnderShade = Math.exp(-Math.pow((y - 0.1365) / 0.0065, 2)) *
+                         Math.exp(-Math.pow(x / 0.044, 2)) * Math.pow(frontW, 1.4);
+      }
 
-      // Gentle cheekbones below/lateral to eye sockets
-      const dxChk = (Math.abs(x) - 0.040) / 0.018;
-      const dyChk = (y - 0.108) / 0.016;
+      // Cheekbones (zygomatic arch): higher & rounder on female; broader & sculpted with buccal hollow on male
+      const chkX = isFemale ? 0.039 : 0.045;
+      const chkY = isFemale ? 0.114 : 0.107;
+      const dxChk = (Math.abs(x) - chkX) / 0.0175;
+      const dyChk = (y - chkY) / 0.0155;
       const cheek = Math.exp(-(dxChk * dxChk + dyChk * dyChk)) * frontW;
-      z -= 0.0036 * cheek;
-      x += Math.sign(x) * 0.0018 * cheek;
+      z -= (isFemale ? 0.0052 : 0.0040) * cheek;
+      x += sx * (isFemale ? 0.0030 : 0.0042) * cheek;
       cheekWarmth = cheek;
 
-      // Subtle philtrum / upper-mouth fullness so lips rest naturally on the curve
-      const mouthPad = Math.exp(-Math.pow((y - 0.076) / 0.016, 2)) *
-                       Math.exp(-Math.pow(x / 0.026, 2)) * Math.pow(frontW, 1.6);
-      z -= 0.0032 * mouthPad;
-    }
+      // Subtle lean male buccal hollow below zygomatic arch
+      if (!isFemale) {
+        const dxBuc = (Math.abs(x) - 0.046) / 0.015;
+        const dyBuc = (y - 0.088) / 0.014;
+        const buccal = Math.exp(-(dxBuc * dxBuc + dyBuc * dyBuc)) * frontW;
+        x -= sx * 0.0028 * buccal;
+        z += 0.0026 * buccal;
+        foldShade += buccal * 0.38;
+      }
 
-    if (uy < -0.52) {
-      jawShade = clamp((-uy - 0.52) / 0.45, 0, 1);
+      // Subtle nasolabial & mouth barrel curve so lips rest naturally on facial planes
+      const mouthPadY = isFemale ? 0.080 : 0.078;
+      const mouthPad = Math.exp(-Math.pow((y - mouthPadY) / 0.016, 2)) *
+                       Math.exp(-Math.pow(x / 0.028, 2)) * Math.pow(frontW, 1.5);
+      z -= (isFemale ? 0.0042 : 0.0038) * mouthPad;
+
+      // Philtrum dimple between nose base and upper lip Cupid's bow
+      const philtrum = Math.exp(-Math.pow((y - (mouthPadY + 0.010)) / 0.005, 2)) *
+                       Math.exp(-Math.pow(x / 0.0042, 2)) * Math.pow(frontW, 1.6);
+      z += 0.0018 * philtrum;
+      foldShade += philtrum * 0.35;
     }
 
     pos.setXYZ(i, x * fScale, y * fScale, z * fScale);
 
-    // Subtle natural vertex-color shading (soft orbital AO, cheek warmth, under-chin shadow)
-    const shade = 1.0 - 0.11 * socketShade - 0.08 * jawShade;
+    // Rich warm per-vertex facial coloring (orbital AO, brow shadow, cheek blood warmth, under-chin shadow)
+    const shade = 1.0 - 0.14 * socketShade - 0.09 * browUnderShade - 0.11 * jawShadow - 0.06 * foldShade - 0.045 * beardPlaneShade;
     tmpCol.copy(baseCol);
-    tmpCol.r = clamp(tmpCol.r * shade + 0.022 * cheekWarmth, 0, 1);
-    tmpCol.g = clamp(tmpCol.g * shade + 0.004 * cheekWarmth, 0, 1);
-    tmpCol.b = clamp(tmpCol.b * shade - 0.006 * cheekWarmth, 0, 1);
+    const blush = isFemale ? 0.036 : 0.022;
+    tmpCol.r = clamp(tmpCol.r * shade + blush * cheekWarmth - 0.010 * beardPlaneShade, 0, 1);
+    tmpCol.g = clamp(tmpCol.g * shade + 0.004 * cheekWarmth - 0.006 * beardPlaneShade, 0, 1);
+    tmpCol.b = clamp(tmpCol.b * shade - 0.008 * cheekWarmth + 0.004 * beardPlaneShade, 0, 1);
     cols[i * 3] = tmpCol.r;
     cols[i * 3 + 1] = tmpCol.g;
     cols[i * 3 + 2] = tmpCol.b;
@@ -1554,20 +1840,23 @@ function createSculptedHeadGeometry(isFemale, fScale, desktop, skinHex) {
   return geo;
 }
 
+// Layer 1 Hair Scalp Cap: sculpted hairline with clear male temporal recessions (entradas temporales)
+// vs soft higher rounded feminine hairline, plus dark root-shadow along perimeter.
 function createSculptedHairCapGeometry(isFemale, fScale, desktop, hairBaseHex) {
-  const segW = desktop ? 18 : 11;
-  const segH = desktop ? 10 : 7;
-  const geo = new THREE.SphereGeometry(1, segW, segH, 0, Math.PI * 2, 0, Math.PI * 0.54);
+  const segW = desktop ? 36 : 20;
+  const segH = desktop ? 16 : 10;
+  const geo = new THREE.SphereGeometry(1, segW, segH, 0, Math.PI * 2, 0, Math.PI * (isFemale ? 0.50 : 0.54));
   const pos = geo.attributes.position;
   const cols = new Float32Array(pos.count * 3);
   const baseCol = new THREE.Color(hairBaseHex);
-  const rootCol = new THREE.Color(tintHex(hairBaseHex, -12));
+  const rootCol = new THREE.Color(tintHex(hairBaseHex, -16));
+  const crownCol = new THREE.Color(tintHex(hairBaseHex, 10));
   const tmpCol = new THREE.Color();
 
-  const rx = (isFemale ? 0.0785 : 0.0815) * fScale;
-  const ry = 0.087 * fScale;
-  const rz = 0.0915 * fScale;
-  const tilt = isFemale ? 0.24 : 0.28;
+  const rx = (isFemale ? 0.077 : 0.082) * fScale;
+  const ry = (isFemale ? 0.089 : 0.091) * fScale;
+  const rz = (isFemale ? 0.089 : 0.0955) * fScale;
+  const tilt = isFemale ? 0.36 : 0.32;
   const ct = Math.cos(tilt);
   const st = Math.sin(tilt);
 
@@ -1575,36 +1864,50 @@ function createSculptedHairCapGeometry(isFemale, fScale, desktop, hairBaseHex) {
     const ux = pos.getX(i);
     const uy = pos.getY(i);
     const uz = pos.getZ(i);
+    const ax = Math.abs(ux);
 
     let x = ux * rx;
     let y = uy * ry;
     let z = uz * rz;
 
-    // Tilt cap backward (+tilt around X) so front exposes clean forehead and back covers occiput
+    // Slight male occipital follow on back of cap
+    if (!isFemale && uz > 0.25) {
+      z += 0.0055 * fScale * clamp((uz - 0.25) / 0.75, 0, 1);
+    }
+
+    // Tilt cap backward so forehead is cleanly open and occiput is covered
     const ty = y * ct - z * st;
     const tz = y * st + z * ct;
-    y = ty + 0.145 * fScale;
-    z = tz + 0.009 * fScale;
+    y = ty + (isFemale ? 0.146 : 0.144) * fScale;
+    z = tz + (isFemale ? 0.008 : 0.009) * fScale;
 
-    // Modulate the lower forehead rim (uz < -0.2, near cap equator) into a natural hairline contour
-    const rimWeight = clamp((0.36 - uy) / 0.44, 0, 1);
-    const frontWeight = clamp((-uz - 0.15) / 0.85, 0, 1);
+    // Contoured hairline along front rim (uz < -0.05)
+    const rimWeight = clamp((0.42 - uy) / 0.45, 0, 1);
+    const frontWeight = clamp((-uz - 0.05) / 0.85, 0, 1);
     if (rimWeight > 0 && frontWeight > 0) {
-      const ax = Math.abs(ux);
-      // Slight gentle central dip / natural temple curve so forehead hairline never reads as a straight helmet cut
-      const partDip = isFemale
-        ? (-0.0045 * Math.exp(-Math.pow((ux + 0.22) / 0.36, 2)) + 0.0032 * Math.exp(-Math.pow((ax - 0.58) / 0.22, 2)))
-        : (-0.0055 * Math.exp(-Math.pow((ux + 0.16) / 0.34, 2)) + 0.0048 * Math.exp(-Math.pow((ax - 0.54) / 0.20, 2)));
-      y += partDip * fScale * rimWeight * frontWeight;
-      // Tuck hairline edge smoothly against the forehead skin (no stepped helmet ledge)
-      z += 0.0038 * fScale * rimWeight * frontWeight;
+      if (isFemale) {
+        // Soft high rounded feminine hairline with delicate off-center part curve
+        const partCurve = 0.0050 * Math.exp(-Math.pow((ux + 0.22) / 0.18, 2)) +
+                          0.0030 * Math.exp(-Math.pow(ux / 0.55, 2));
+        y += partCurve * fScale * rimWeight * frontWeight;
+        z += 0.0052 * fScale * rimWeight * frontWeight;
+      } else {
+        // Natural masculine hairline with smooth temporal recessions (entradas temporales at |ux| ~ 0.55)
+        const temporalRecess = 0.0135 * Math.exp(-Math.pow((ax - 0.56) / 0.22, 2));
+        const centralForelock = -0.0038 * Math.exp(-Math.pow(ux / 0.34, 2));
+        y += (temporalRecess + centralForelock) * fScale * rimWeight * frontWeight;
+        z += (0.0042 + 0.0080 * Math.exp(-Math.pow((ax - 0.56) / 0.22, 2))) * fScale * rimWeight * frontWeight;
+      }
     }
+
+    const wave = Math.sin(ux * 10.0 + uz * 6.0) * 0.0010 * fScale * (1.0 - rimWeight * 0.7);
+    y += wave;
 
     pos.setXYZ(i, x, y, z);
 
-    // Subtle darker root shading along the hairline rim blending smoothly into base hair color
-    const rootMix = rimWeight * frontWeight * 0.65;
-    tmpCol.copy(baseCol).lerp(rootCol, rootMix);
+    const rootMix = clamp(rimWeight * 0.65 + (1.0 - clamp(uy, 0, 1)) * 0.20, 0, 1);
+    const crownMix = clamp((uy - 0.55) / 0.45, 0, 1) * 0.40;
+    tmpCol.copy(baseCol).lerp(rootCol, rootMix).lerp(crownCol, crownMix);
     cols[i * 3] = tmpCol.r;
     cols[i * 3 + 1] = tmpCol.g;
     cols[i * 3 + 2] = tmpCol.b;
@@ -1616,292 +1919,361 @@ function createSculptedHairCapGeometry(isFemale, fScale, desktop, hairBaseHex) {
   return geo;
 }
 
-// 12-point LatheGeometry torso: chest > waist (0.72 of chest), hips at 0.95 of chest
+// Interpolate lathe torso radius R(y) directly from its profile points
+function sampleTorsoRadius(pts, y) {
+  for (let i = 1; i < pts.length; i++) {
+    const p0 = pts[i - 1];
+    const p1 = pts[i];
+    if (y >= p0.y && y <= p1.y) {
+      const span = p1.y - p0.y;
+      const t = span > 1e-6 ? (y - p0.y) / span : 0;
+      return p0.x + (p1.x - p0.x) * t;
+    }
+  }
+  return pts[pts.length - 1].x;
+}
+
+// Build a curved dress-shirt V-insert conforming exactly to the torso lathe surface (zero Z-fighting!)
+function createCurvedShirtBibGeometry(pts, zScale, vBottomY, vTopY, halfAngleTop, radialOff, segX, segY, shirtHex) {
+  const sX = Math.max(4, segX || 10);
+  const sY = Math.max(4, segY || 10);
+  const cols = sX + 1;
+  const rows = sY + 1;
+  const totalVerts = rows * cols;
+  const positions = new Float32Array(totalVerts * 3);
+  const colors = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+  const baseCol = new THREE.Color(shirtHex);
+  const edgeCol = new THREE.Color(tintHex(shirtHex, -16));
+  const tmpCol = new THREE.Color();
+
+  let k = 0;
+  for (let r = 0; r <= sY; r++) {
+    const v = r / sY; // 0 = V bottom -> 1 = collar top
+    const y = vBottomY + (vTopY - vBottomY) * v;
+    const rad = sampleTorsoRadius(pts, y) + radialOff;
+    const halfAng = Math.max(0.02, halfAngleTop * Math.pow(v, 0.92));
+    for (let c = 0; c <= sX; c++) {
+      const u = (c / sX) * 2 - 1; // -1..+1
+      const phi = u * halfAng;
+      const x = rad * Math.sin(phi);
+      const z = -rad * zScale * Math.cos(phi);
+      positions[k * 3] = x;
+      positions[k * 3 + 1] = y;
+      positions[k * 3 + 2] = z;
+      uvs[k * 2] = c / sX;
+      uvs[k * 2 + 1] = v;
+      // Subtle ambient shadow right inside lapel edges
+      const edgeMix = Math.pow(Math.abs(u), 2.4) * 0.75;
+      tmpCol.copy(baseCol).lerp(edgeCol, edgeMix);
+      colors[k * 3] = tmpCol.r;
+      colors[k * 3 + 1] = tmpCol.g;
+      colors[k * 3 + 2] = tmpCol.b;
+      k++;
+    }
+  }
+  const indices = [];
+  for (let r = 0; r < sY; r++) {
+    for (let c = 0; c < sX; c++) {
+      const a = r * cols + c;
+      const b = a + 1;
+      const d = (r + 1) * cols + c;
+      const e = d + 1;
+      // Outward facing toward -Z (cross of +X and +Y is +Z, so reverse to face -Z!)
+      indices.push(a, d, e, a, e, b);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// Sculpted anatomical neck cylinder with integrated subtle male Adam's apple + SCM muscle ridges
+function createSculptedNeckGeometry(isFemale, neckTopR, neckBotR, neckH, neckBotY, desktop, skinHex) {
+  const segR = desktop ? 24 : 12;
+  const segH = desktop ? 10 : 6;
+  const geo = new THREE.CylinderGeometry(neckTopR, neckBotR, neckH, segR, segH);
+  const pos = geo.attributes.position;
+  const cols = new Float32Array(pos.count * 3);
+  const baseCol = new THREE.Color(skinHex);
+  const tmpCol = new THREE.Color();
+
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    const y = pos.getY(i); // -neckH/2 .. +neckH/2
+    let z = pos.getZ(i);
+    const v = clamp((y + neckH * 0.5) / neckH, 0, 1); // 0 = base, 1 = top
+    const ang = Math.atan2(x, -z); // 0 = straight forward (-Z)
+    const frontW = Math.max(0, Math.cos(ang));
+
+    // Gentle oval cross-section (slightly wider side-to-side on male)
+    x *= isFemale ? 1.0 : 1.05;
+    z *= isFemale ? 0.98 : 0.96;
+
+    let shade = 1.0 - 0.10 * Math.pow(v, 2.0) * frontW; // soft under-chin cast shadow at top of neck
+
+    // Subtle integrated Adam's apple (thyroid cartilage) on male neck
+    if (!isFemale && frontW > 0.3) {
+      const adams = Math.exp(-Math.pow((v - 0.52) / 0.14, 2)) * Math.exp(-Math.pow(ang / 0.36, 2));
+      z -= 0.0044 * adams;
+      const subShadow = Math.exp(-Math.pow((v - 0.36) / 0.11, 2)) * Math.exp(-Math.pow(ang / 0.42, 2));
+      shade -= 0.06 * subShadow;
+    }
+
+    // Subtle sternocleidomastoid (SCM) muscle ridges descending obliquely from behind ears to sternal notch
+    const absAng = Math.abs(ang);
+    const scmTargetAng = 0.28 + 0.85 * v;
+    const scm = Math.exp(-Math.pow((absAng - scmTargetAng) / 0.22, 2)) * Math.sin(v * Math.PI);
+    const scmAmp = isFemale ? 0.0018 : 0.0034;
+    const rLen = Math.hypot(x, z) || 1e-4;
+    x += (x / rLen) * scmAmp * scm;
+    z += (z / rLen) * scmAmp * scm;
+
+    // Subtle hollow in anterior suprasternal triangle between SCM muscles
+    const hollow = Math.exp(-Math.pow((v - 0.16) / 0.16, 2)) * Math.exp(-Math.pow(ang / 0.30, 2));
+    z += 0.0032 * hollow;
+    shade -= 0.08 * hollow;
+
+    pos.setXYZ(i, x, y, z);
+    tmpCol.copy(baseCol);
+    tmpCol.r = clamp(tmpCol.r * shade, 0, 1);
+    tmpCol.g = clamp(tmpCol.g * shade, 0, 1);
+    tmpCol.b = clamp(tmpCol.b * shade, 0, 1);
+    cols[i * 3] = tmpCol.r;
+    cols[i * 3 + 1] = tmpCol.g;
+    cols[i * 3 + 2] = tmpCol.b;
+  }
+
+  pos.needsUpdate = true;
+  geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// Tailored anatomical torso lathe:
+// - Male: clear athletic V-taper (broad chest -> trim waist -> narrow hips)
+// - Female: refined tailored blazer curve (narrow shoulders/upper chest -> nipped waist -> balanced hips)
 function createTorsoGeometry(sex, desktop) {
   const isFemale = sex === 'female';
-  const chestR = isFemale ? 0.168 : 0.180;
-  const waistR = chestR * 0.72;
-  const hipR = chestR * 0.95;
-  const topY = isFemale ? 0.525 : 0.545;
+  const hipR = isFemale ? 0.158 : 0.143;
+  const waistR = isFemale ? 0.120 : 0.145;
+  const chestR = isFemale ? 0.148 : 0.186;
+  const topY = isFemale ? 0.506 : 0.528;
+  const zScale = isFemale ? 0.58 : 0.59;
   const pts = isFemale
     ? [
-        new THREE.Vector2(0.0, 0.0),
-        new THREE.Vector2(hipR * 0.94, 0.018),
-        new THREE.Vector2(hipR, 0.075),
-        new THREE.Vector2(hipR * 0.87, 0.148),
-        new THREE.Vector2(waistR, 0.218),
-        new THREE.Vector2(chestR * 0.85, 0.295),
-        new THREE.Vector2(chestR, 0.372),
-        new THREE.Vector2(chestR * 0.96, 0.432),
-        new THREE.Vector2(chestR * 0.90, 0.478),
-        new THREE.Vector2(chestR * 0.64, 0.508),
-        new THREE.Vector2(0.055, topY),
+        new THREE.Vector2(0.0, 0.045),
+        new THREE.Vector2(hipR * 0.96, 0.062),
+        new THREE.Vector2(hipR, 0.105),
+        new THREE.Vector2(hipR * 0.85, 0.158),
+        new THREE.Vector2(waistR, 0.222),
+        new THREE.Vector2(chestR * 0.88, 0.296),
+        new THREE.Vector2(chestR * 0.99, 0.365),
+        new THREE.Vector2(chestR * 0.96, 0.422),
+        new THREE.Vector2(chestR * 0.90, 0.464),
+        new THREE.Vector2(chestR * 0.62, 0.492),
+        new THREE.Vector2(0.048, topY),
         new THREE.Vector2(0.0, topY)
       ]
     : [
-        new THREE.Vector2(0.0, 0.0),
-        new THREE.Vector2(hipR * 0.93, 0.018),
-        new THREE.Vector2(hipR, 0.078),
-        new THREE.Vector2(hipR * 0.87, 0.152),
-        new THREE.Vector2(waistR, 0.225),
-        new THREE.Vector2(chestR * 0.84, 0.305),
-        new THREE.Vector2(chestR * 0.97, 0.382),
-        new THREE.Vector2(chestR, 0.445),
-        new THREE.Vector2(chestR * 1.02, 0.495),
-        new THREE.Vector2(chestR * 0.72, 0.528),
-        new THREE.Vector2(0.062, topY),
+        new THREE.Vector2(0.0, 0.045),
+        new THREE.Vector2(hipR * 0.95, 0.065),
+        new THREE.Vector2(hipR, 0.112),
+        new THREE.Vector2(waistR * 0.98, 0.175),
+        new THREE.Vector2(waistR, 0.238),
+        new THREE.Vector2(chestR * 0.86, 0.312),
+        new THREE.Vector2(chestR * 0.96, 0.386),
+        new THREE.Vector2(chestR * 1.00, 0.442),
+        new THREE.Vector2(chestR * 1.02, 0.486),
+        new THREE.Vector2(chestR * 0.74, 0.514),
+        new THREE.Vector2(0.064, topY),
         new THREE.Vector2(0.0, topY)
       ];
-  const geo = new THREE.LatheGeometry(pts, desktop ? 18 : 12);
-  geo.scale(1.0, 1.0, isFemale ? 0.58 : 0.60);
+  const geo = new THREE.LatheGeometry(pts, desktop ? 24 : 14);
+  geo.scale(1.0, 1.0, zScale);
   geo.computeVertexNormals();
-  return { geo, chestR, waistR, hipR, topY };
+  return { geo, pts, zScale, chestR, waistR, hipR, topY };
 }
 
-// Procedural human-proportioned avatars merged by material (desktop <= 6 meshes, <= 9k tris; phone <= 4k tris).
-// Skin is a single 3-bone SkinnedMesh (torso/hands, head, mouth), clothing is one vertex-colored mesh,
-// hair is one mesh (+1 shoulder drape for female), eyes are 2 meshes (eyeballs + animated upper eyelids on desktop).
+// High-detail procedural human avatars (SPK3D-10):
+// - Unmistakable geometric sexual dimorphism (craniofacial structure, V-taper shoulder/hip ratio,
+//   neck/Adam's apple/trapezius, layered hair with male temporal recessions vs female framing locks)
+// - Named silhouette meshes (_shoulders, _hips), >= 6 named facial meshes, >= 3 named hair layers
+// - GPU scene-graph hierarchy for head gaze & jaw mouth-sync (zero per-frame JS vertex skinning!)
+// - Professional exam attire: tailored blazer with 3D notched lapels, dress shirt with collar/placket/
+//   buttons/cuffs with thickness, tailored trousers, leather dress shoes with soles & laces.
 function buildAvatar(cfg, sharedGeos, shadows, mobile) {
   const desktop = !mobile;
   const sex = cfg.name === 'assessor' ? 'male' : normalizeSex(cfg.sex);
   const isFemale = sex === 'female';
   const clothColor = cfg.clothPalette ? (cfg.clothPalette[sex] || cfg.clothColor) : cfg.clothColor;
-  const trouserColor = cfg.trouserColor || (isFemale ? 0x2a2f3a : 0x252a33);
-  const shoeColor = cfg.shoeColor || 0x231d1a;
+  const shirtColor = cfg.shirtPalette ? (cfg.shirtPalette[sex] || cfg.shirtColor) : (cfg.shirtColor || (isFemale ? 0xf2ede7 : 0xeeece6));
+  const trouserColor = cfg.trouserColor || (isFemale ? 0x252a34 : 0x1f232c);
+  const shoeColor = cfg.shoeColor || 0x201815;
   const ownedGeos = [];
   const ownedMats = [];
 
   const root = new THREE.Group();
   root.name = cfg.name;
 
-  // Breathing & lean container; built at identity before world placement so skin bind pose is clean
   const torsoGroup = new THREE.Group();
   torsoGroup.name = cfg.name + '_torso';
   root.add(torsoGroup);
 
   const torsoInfo = createTorsoGeometry(sex, desktop);
   const torsoTopY = torsoInfo.topY;
-  const shoulderLocalY = isFemale ? 0.478 : 0.495;
-  const headPivotY = isFemale ? 0.545 : 0.562;
-  const fScale = isFemale ? 0.945 : 1.0;
-  const mouthLocalY = MOUTH_BASE_Y * fScale;
-  const mouthLocalZ = -0.074 * fScale;
+  const shoulderLocalY = isFemale ? 0.466 : 0.488;
+  const headPivotY = isFemale ? 0.522 : 0.544;
+  const fScale = isFemale ? 0.935 : 1.015;
+  const mouthLocalY = (isFemale ? 0.080 : 0.077) * fScale;
+  const mouthLocalZ = (isFemale ? -0.078 : -0.084) * fScale;
 
-  // Plain hierarchy (zero SkinnedMesh bone DataTextures):
-  // torsoGroup holds clothMesh + single merged skinMesh (body + dynamic head/mouth)
-  // headGroup holds hairMesh (+ female shoulder drape), eyesGroup, eyelidPivot, mouthProxy
+  // Head & jaw hierarchy (all facial & hair meshes rotate natively on GPU)
   const headGroup = new THREE.Group();
   headGroup.name = cfg.name + '_head';
   headGroup.position.set(0, headPivotY, 0);
   headGroup.rotation.order = 'YXZ';
   torsoGroup.add(headGroup);
 
+  // Mouth amplitude telemetry proxy (preserves exact __debug.state().mouthOpen contract)
   const mouthProxy = new THREE.Object3D();
   mouthProxy.name = 'mouth';
   mouthProxy.position.set(0, mouthLocalY, mouthLocalZ);
   mouthProxy.scale.y = MOUTH_BASE_SCALE;
   headGroup.add(mouthProxy);
 
-  // Materials (vertex-colored PBR, zero body textures)
-  const skinMat = new THREE.MeshPhysicalMaterial({
+  // Hinged jaw pivot near TMJ so lower lip opens smoothly without squashing vermilion volume
+  const jawPivotY = 0.104 * fScale;
+  const jawPivotZ = -0.012 * fScale;
+  const jawGroup = new THREE.Group();
+  jawGroup.name = cfg.name + '_jaw';
+  jawGroup.position.set(0, jawPivotY, jawPivotZ);
+  headGroup.add(jawGroup);
+
+  // Materials: warm variable-roughness skin, darker satin hair, matte wool/cotton suiting, glossy cornea
+  const skinFaceMat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
     vertexColors: true,
-    roughness: 0.60,
+    roughness: 0.50,
     metalness: 0.0,
-    sheen: 0.10,
-    sheenRoughness: 0.82,
-    sheenColor: new THREE.Color(0xffe6d4)
+    sheen: 0.22,
+    sheenRoughness: 0.72,
+    sheenColor: new THREE.Color(0xffbfa0),
+    clearcoat: 0.06,
+    clearcoatRoughness: 0.58
   });
-  const clothMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    vertexColors: true,
-    roughness: 0.84,
-    metalness: 0.03
-  });
-  const hairMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    vertexColors: true,
-    roughness: 0.46,
-    metalness: 0.05
-  });
-  const eyeMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    vertexColors: true,
-    roughness: 0.12,
-    metalness: 0.05
-  });
-  const lidMat = new THREE.MeshPhysicalMaterial({
+  const skinBodyMat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
     vertexColors: true,
     roughness: 0.62,
     metalness: 0.0,
-    sheen: 0.06,
-    sheenRoughness: 0.85,
-    sheenColor: new THREE.Color(0xffe6d4)
+    sheen: 0.14,
+    sheenRoughness: 0.80,
+    sheenColor: new THREE.Color(0xffc9ae)
   });
-  ownedMats.push(skinMat, clothMat, hairMat, eyeMat, lidMat);
+  const lipMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.34,
+    metalness: 0.0,
+    clearcoat: 0.18,
+    clearcoatRoughness: 0.36,
+    sheen: 0.12,
+    sheenColor: new THREE.Color(0xe89088)
+  });
+  const clothMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.89,
+    metalness: 0.02
+  });
+  const hairMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.39,
+    metalness: 0.03,
+    clearcoat: 0.08,
+    clearcoatRoughness: 0.48,
+    sheen: 0.24,
+    sheenRoughness: 0.50,
+    sheenColor: new THREE.Color(0x9a8878)
+  });
+  const eyeMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.06,
+    metalness: 0.02,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.04
+  });
+  ownedMats.push(skinFaceMat, skinBodyMat, lipMat, clothMat, hairMat, eyeMat);
 
   // =========================================================================
-  // 1. CLOTHING MESH (shirt, collar, placket, 3 buttons, cuffs, arms, trousers, shoes)
+  // 1. SILHOUETTE MESHES: SHOULDERS (_shoulders) & HIPS (_hips) + CLOTHING (_clothing)
+  //    Male ratio >= 1.35 (~1.44); Female ratio <= 1.10 (~1.03) measured via Box3
   // =========================================================================
-  const clothItems = [];
-  const shirtAccent = tintHex(clothColor, 16);
-  const shirtShade = tintHex(clothColor, -14);
-  const buttonColor = 0xe8e4dc;
-  const beltColor = 0x1e1916;
-  const soleColor = 0x151517;
-  const sockColor = 0x1e2126;
+  const jacketLight = tintHex(clothColor, 10);
+  const jacketShade = tintHex(clothColor, -14);
+  const jacketDeep = tintHex(clothColor, -24);
+  const shirtShadow = tintHex(shirtColor, -14);
+  const shirtBright = tintHex(shirtColor, 6);
+  const buttonColor = isFemale ? 0xd8d2c8 : 0x262930;
+  const shirtBtnColor = 0xf4f1ea;
+  const beltColor = 0x1b1613;
+  const soleColor = 0x141416;
+  const laceColor = 0x100e0d;
+  const sockColor = 0x1c2026;
 
-  // 1a. Lathe torso
-  clothItems.push({ geo: torsoInfo.geo, color: clothColor });
-
-  // 1b. Separate chest plane + trapezius wedges
-  if (isFemale) {
-    clothItems.push(
-      {
-        geo: new THREE.SphereGeometry(1, desktop ? 10 : 7, desktop ? 8 : 6),
-        matrix: makeMatrix(-0.050, 0.372, -0.074, 0.08, 0.14, 0, 0.050, 0.042, 0.028),
-        color: clothColor
-      },
-      {
-        geo: new THREE.SphereGeometry(1, desktop ? 10 : 7, desktop ? 8 : 6),
-        matrix: makeMatrix(0.050, 0.372, -0.074, 0.08, -0.14, 0, 0.050, 0.042, 0.028),
-        color: clothColor
-      }
-    );
-  } else {
-    // Broad, subtly flat-contoured male chest plane spanning upper torso
-    clothItems.push({
-      geo: new THREE.SphereGeometry(1, desktop ? 12 : 8, desktop ? 8 : 6),
-      matrix: makeMatrix(0, 0.415, -0.084, 0.10, 0, 0, 0.144, 0.068, 0.026),
-      color: clothColor
-    });
-  }
-
-  // Smooth trapezius wedges sloping cleanly from neck base out to shoulders
-  const trapX = isFemale ? 0.080 : 0.095;
-  const trapY = isFemale ? 0.494 : 0.512;
-  const trapLen = isFemale ? 0.108 : 0.126;
-  clothItems.push(
-    {
-      geo: new THREE.CylinderGeometry(0.018, 0.036, trapLen, 6),
-      matrix: makeMatrix(-trapX, trapY, 0.008, 0.04, 0, 1.26, 1.0, 1.0, 0.72),
-      color: clothColor
-    },
-    {
-      geo: new THREE.CylinderGeometry(0.018, 0.036, trapLen, 6),
-      matrix: makeMatrix(trapX, trapY, 0.008, 0.04, 0, -1.26, 1.0, 1.0, 0.72),
-      color: clothColor
-    }
-  );
-
-  // 1c. Shirt collar band, folded collar lapels, front placket, and 3 buttons
-  const colR = isFemale ? 0.052 : 0.060;
-  const colY = torsoTopY + 0.010;
-  clothItems.push(
-    // Standing collar band wrapping cleanly around neck base
-    {
-      geo: new THREE.CylinderGeometry(colR * 0.96, colR * 1.14, 0.036, desktop ? 14 : 10, 1, false, -Math.PI * 0.86, Math.PI * 1.72),
-      matrix: makeMatrix(0, colY, 0.004),
-      color: shirtAccent
-    },
-    // Left and right folded shirt collar points resting cleanly on upper chest
-    {
-      geo: new THREE.BoxGeometry(0.052, 0.026, 0.008),
-      matrix: makeMatrix(-0.040, colY - 0.016, -colR * 0.82, 0.58, 0.34, 0.28),
-      color: shirtAccent
-    },
-    {
-      geo: new THREE.BoxGeometry(0.052, 0.026, 0.008),
-      matrix: makeMatrix(0.040, colY - 0.016, -colR * 0.82, 0.58, -0.34, -0.28),
-      color: shirtAccent
-    },
-    // Vertical placket strip hugging the center chest contour
-    {
-      geo: new THREE.BoxGeometry(0.022, 0.30, 0.007),
-      matrix: makeMatrix(0, isFemale ? 0.315 : 0.335, isFemale ? -0.095 : -0.106, -0.03, 0, 0),
-      color: shirtAccent
-    }
-  );
-  // 3 shirt buttons seated flush on the placket
-  const btnYs = isFemale ? [0.430, 0.360, 0.290] : [0.448, 0.380, 0.312];
-  const btnZs = isFemale ? [-0.101, -0.102, -0.094] : [-0.111, -0.113, -0.106];
-  for (let b = 0; b < 3; b++) {
-    clothItems.push({
-      geo: new THREE.CylinderGeometry(0.0048, 0.0048, 0.004, desktop ? 8 : 6),
-      matrix: makeMatrix(0, btnYs[b], btnZs[b], Math.PI * 0.5, 0, 0),
-      color: buttonColor
-    });
-  }
-
-  // Waistband / belt line cleanly separating shirt hem and trousers
-  clothItems.push({
-    geo: new THREE.CylinderGeometry(torsoInfo.hipR * 0.96, torsoInfo.hipR * 0.99, 0.032, desktop ? 16 : 10),
-    matrix: makeMatrix(0, 0.105, 0, 0, 0, 0, 1.0, 1.0, isFemale ? 0.60 : 0.62),
-    color: beltColor
-  });
-
-  // 1d. Arms: deltoid caps, tapered bicep capsules, elbow spheres, tapered forearm capsules, shirt cuffs
+  // 1a. Named SHOULDERS mesh (tailored blazer shoulder yoke + clothed trapezius slope + smooth deltoid caps)
+  const shoulderItems = [];
+  const deltoidX = isFemale ? 0.136 : 0.172;
+  const deltoidRx = isFemale ? 0.032 : 0.041; // Male outer = 0.213 (w=0.426); Female outer = 0.168 (w=0.336)
+  const deltoidRy = isFemale ? 0.038 : 0.044;
+  const deltoidRz = isFemale ? 0.040 : 0.047;
   const pose = cfg.armPose;
-  const deltoidX = isFemale ? 0.138 : 0.172;
-  const deltoidRx = isFemale ? 0.032 : 0.042;
-  const deltoidRy = isFemale ? 0.044 : 0.052;
-  const deltoidRz = isFemale ? 0.038 : 0.045;
-  const shoulderWidth = 2 * (deltoidX + deltoidRx);
-  const hipWidth = 2 * torsoInfo.hipR;
+  const shL = new THREE.Vector3(-deltoidX, shoulderLocalY - 0.012, pose.shL.z);
+  const shR = new THREE.Vector3(deltoidX, shoulderLocalY - 0.012, pose.shR.z);
 
-  const shL = new THREE.Vector3(-deltoidX, shoulderLocalY - 0.015, pose.shL.z);
-  const shR = new THREE.Vector3(deltoidX, shoulderLocalY - 0.015, pose.shR.z);
-  const limbSegs = desktop ? 8 : 6;
-  const capSegs = 2;
-  const rBicepTop = isFemale ? 0.036 : 0.044;
-  const rElbow = isFemale ? 0.030 : 0.036;
-  const rWristCuff = isFemale ? 0.025 : 0.029;
-  const wrists = [];
-
-  const sides = [
-    { side: -1, sh: shL, el: pose.elL, hd: pose.hdL },
-    { side: 1, sh: shR, el: pose.elR, hd: pose.hdR }
-  ];
-  for (let sIdx = 0; sIdx < sides.length; sIdx++) {
-    const ar = sides[sIdx];
-    // Deltoid cap
-    clothItems.push({
-      geo: new THREE.SphereGeometry(1, desktop ? 8 : 6, desktop ? 6 : 5),
-      matrix: makeMatrix(ar.sh.x, ar.sh.y + 0.008, ar.sh.z, 0, 0, ar.side * -0.18, deltoidRx, deltoidRy, deltoidRz),
+  // Continuous tailored shoulder yoke arch bridging across upper BACK & shoulders (cleanly behind front shirt V!)
+  shoulderItems.push({
+    geo: createSweptLockGeometry(
+      [
+        new THREE.Vector3(-deltoidX - deltoidRx * 0.30, shoulderLocalY - 0.010, 0.004),
+        new THREE.Vector3(-deltoidX * 0.56, shoulderLocalY + (isFemale ? 0.014 : 0.024), 0.016),
+        new THREE.Vector3(0, torsoTopY - 0.004, 0.032),
+        new THREE.Vector3(deltoidX * 0.56, shoulderLocalY + (isFemale ? 0.014 : 0.024), 0.016),
+        new THREE.Vector3(deltoidX + deltoidRx * 0.30, shoulderLocalY - 0.010, 0.004)
+      ],
+      deltoidRz * 0.84, deltoidRz * 0.58, deltoidRz * 0.84,
+      isFemale ? 0.024 : 0.028, isFemale ? 0.022 : 0.026, isFemale ? 0.024 : 0.028,
+      desktop ? 14 : 8, desktop ? 10 : 6,
+      clothColor, jacketLight, clothColor,
+      new THREE.Vector3(0, 0.32, 0.02), 0.14
+    ),
+    color: clothColor
+  });
+  // Structured tailored blazer shoulder caps blended seamlessly into sleeve heads
+  for (let s = -1; s <= 1; s += 2) {
+    shoulderItems.push({
+      geo: new THREE.SphereGeometry(1, desktop ? 12 : 8, desktop ? 9 : 6),
+      matrix: makeMatrix(s * deltoidX, shoulderLocalY - 0.008, 0.002, 0, 0, s * (isFemale ? -0.22 : -0.10), deltoidRx, deltoidRy, deltoidRz),
       color: clothColor
     });
-    // Tapered bicep capsule
-    const bicep = makeLimbSegment(ar.sh, ar.el, rBicepTop, rElbow, limbSegs, capSegs, 0);
-    clothItems.push({ geo: bicep.geo, matrix: bicep.matrix, color: clothColor });
-    // Elbow sphere
-    clothItems.push({
-      geo: new THREE.SphereGeometry(rElbow * 1.03, desktop ? 8 : 6, desktop ? 6 : 5),
-      matrix: makeMatrix(ar.el.x, ar.el.y, ar.el.z),
-      color: shirtShade
-    });
-    // Tapered forearm capsule (stops at wrist cuff just behind palm)
-    const forearm = makeLimbSegment(ar.el, ar.hd, rElbow * 0.98, rWristCuff, limbSegs, capSegs, 0.048);
-    clothItems.push({ geo: forearm.geo, matrix: forearm.matrix, color: clothColor });
-    // Shirt cuff band around forearm end
-    const cuffQuat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), forearm.unit);
-    const cuffPos = forearm.endPos.clone().addScaledVector(forearm.unit, -0.012);
-    const cuffM = new THREE.Matrix4().compose(cuffPos, cuffQuat, new THREE.Vector3(1, 1, 1));
-    clothItems.push({
-      geo: new THREE.CylinderGeometry(rWristCuff * 1.08, rWristCuff * 1.12, 0.036, desktop ? 8 : 6),
-      matrix: cuffM,
-      color: shirtAccent
-    });
-    wrists.push({
-      side: ar.side,
-      cuffEnd: forearm.endPos,
-      palmPos: ar.hd,
-      dir: forearm.unit
-    });
   }
+  const shouldersGeo = mergeGeometries(shoulderItems, true);
+  shouldersGeo.computeBoundingBox();
+  ownedGeos.push(shouldersGeo);
+  const shouldersMesh = new THREE.Mesh(shouldersGeo, clothMat);
+  shouldersMesh.name = cfg.name + '_shoulders';
+  shouldersMesh.castShadow = shadows;
+  shouldersMesh.receiveShadow = shadows;
+  torsoGroup.add(shouldersMesh);
 
-  // 1e. Seated trousers with knee break, ankles, and shoes with sole and heel
-  // Counter-rotate lower body by -leanX so thighs rest horizontally on seat and shoes sit flat on the floor
+  // 1b. Named HIPS mesh (tailored trouser pelvis/hip seat, counter-rotated for level seating)
   const lowerCompM = makeMatrix(0, 0, 0, -(cfg.leanX || 0), 0, 0);
   const lowerM = (px, py, pz, rx, ry, rz, sx, sy, sz) =>
     new THREE.Matrix4().multiplyMatrices(lowerCompM, makeMatrix(px, py, pz, rx, ry, rz, sx, sy, sz));
@@ -1911,20 +2283,294 @@ function buildAvatar(cfg, sharedGeos, shadows, mobile) {
     return seg;
   };
 
-  // Pelvis trouser seat base
+  const hipOuterR = isFemale ? 0.163 : 0.145; // Male w=0.290 (ratio 0.426/0.290=1.47); Female w=0.326 (ratio 0.336/0.326=1.03)
+  const hipsItems = [
+    {
+      geo: new THREE.CylinderGeometry(hipOuterR * 0.98, hipOuterR, 0.105, desktop ? 22 : 12),
+      matrix: lowerM(0, 0.048, 0.005, 0, 0, 0, 1.0, 1.0, isFemale ? 0.66 : 0.65),
+      color: trouserColor
+    },
+    {
+      geo: new THREE.CylinderGeometry(hipOuterR * 0.96, hipOuterR * 0.98, 0.028, desktop ? 20 : 12),
+      matrix: lowerM(0, 0.110, 0.003, 0, 0, 0, 1.0, 1.0, isFemale ? 0.63 : 0.63),
+      color: beltColor
+    }
+  ];
+  const hipsGeo = mergeGeometries(hipsItems, true);
+  hipsGeo.computeBoundingBox();
+  ownedGeos.push(hipsGeo);
+  const hipsMesh = new THREE.Mesh(hipsGeo, clothMat);
+  hipsMesh.name = cfg.name + '_hips';
+  hipsMesh.castShadow = shadows;
+  hipsMesh.receiveShadow = shadows;
+  torsoGroup.add(hipsMesh);
+
+  // Measure real bounding-box widths in torsoGroup local space
+  const shoulderWidth = shouldersGeo.boundingBox.max.x - shouldersGeo.boundingBox.min.x;
+  const hipWidth = hipsGeo.boundingBox.max.x - hipsGeo.boundingBox.min.x;
+
+  // 1c. Tailored Professional Exam Clothing (_clothing):
+  //     Blazer body, 3D notched lapels, crisp dress shirt V-bib + placket + buttons + thick collar,
+  //     sleeves + blazer cuffs + crisp protruding shirt cuffs, trousers + knees, dress shoes with soles & laces
+  const clothItems = [];
+  clothItems.push({ geo: torsoInfo.geo, color: clothColor });
+
+  // Tailored blazer upper-back & jacket hem skirt
   clothItems.push({
-    geo: new THREE.CylinderGeometry(torsoInfo.hipR * 0.97, torsoInfo.hipR * 0.94, 0.095, desktop ? 14 : 10),
-    matrix: lowerM(0, 0.042, 0.005, 0, 0, 0, 1.0, 1.0, isFemale ? 0.66 : 0.68),
-    color: trouserColor
+    geo: new THREE.CylinderGeometry(torsoInfo.waistR * 0.99, torsoInfo.hipR * 1.03, 0.115, desktop ? 20 : 12),
+    matrix: makeMatrix(0, 0.165, 0.003, 0, 0, 0, 1.0, 1.0, isFemale ? 0.60 : 0.61),
+    color: clothColor
   });
 
-  const legX = isFemale ? 0.092 : 0.102;
+  // Helper placing points cleanly on the curved outer torso surface at radial offset dr
+  const torsoSurfPt = (y, phi, dr) => {
+    const rad = sampleTorsoRadius(torsoInfo.pts, y) + (dr || 0);
+    return new THREE.Vector3(
+      rad * Math.sin(phi),
+      y,
+      -rad * torsoInfo.zScale * Math.cos(phi)
+    );
+  };
+
+  // Curved dress-shirt V-insert conforming smoothly to the chest contour (ZERO floating or Z-fighting!)
+  const vBottomY = isFemale ? 0.272 : 0.282;
+  const vTopY = torsoTopY - 0.012;
+  const vHalfAngleTop = isFemale ? 0.44 : 0.45;
+  clothItems.push({
+    geo: createCurvedShirtBibGeometry(
+      torsoInfo.pts, torsoInfo.zScale, vBottomY, vTopY, vHalfAngleTop, 0.0040,
+      desktop ? 10 : 6, desktop ? 10 : 6, shirtColor
+    ),
+    color: shirtColor
+  });
+
+  // Shirt standing collar with real thickness wrapping smoothly around neck base
+  const colR = isFemale ? 0.047 : 0.060;
+  const colY = torsoTopY + 0.006;
+  const colSegs = desktop ? 18 : 10;
+  clothItems.push({
+    geo: new THREE.CylinderGeometry(colR * 1.00, colR * 1.12, 0.032, colSegs, 1, false, -Math.PI * 0.80, Math.PI * 1.60),
+    matrix: makeMatrix(0, colY, 0.008),
+    color: shirtBright
+  });
+
+  // Tailored blazer back-collar roll wrapping cleanly around the BACK & SIDES of the shirt collar (open in front!)
+  const collarBackPts = [];
+  const cbN = desktop ? 9 : 5;
+  for (let i = 0; i <= cbN; i++) {
+    const t = i / cbN; // 0 = left front collar -> 0.5 = center back -> 1 = right front collar
+    const ang = -Math.PI * 0.68 + t * Math.PI * 1.36; // 0 = +Z (back), +-0.68*PI = front sides
+    const rRoll = colR * 1.18;
+    collarBackPts.push(new THREE.Vector3(
+      Math.sin(ang) * rRoll,
+      colY - 0.003 - 0.010 * Math.pow(Math.abs(t - 0.5) * 2, 1.8),
+      0.008 + Math.cos(ang) * rRoll
+    ));
+  }
+  clothItems.push({
+    geo: createSweptLockGeometry(
+      collarBackPts,
+      0.010, 0.013, 0.010,
+      0.009, 0.011, 0.009,
+      desktop ? 12 : 6, desktop ? 6 : 4,
+      jacketShade, clothColor, jacketShade,
+      new THREE.Vector3(0, colY - 0.02, 0.008), 0.18
+    ),
+    color: clothColor
+  });
+
+  // Folded crisp shirt collar points with real thickness tucked neatly beneath blazer lapels
+  for (let s = -1; s <= 1; s += 2) {
+    const cp = torsoSurfPt(vTopY - 0.004, s * 0.24, 0.007);
+    clothItems.push({
+      geo: new THREE.BoxGeometry(isFemale ? 0.036 : 0.044, 0.022, 0.0065),
+      matrix: makeMatrix(cp.x, colY - 0.015, cp.z, 0.36, -s * 0.34, -s * 0.36),
+      color: shirtBright
+    });
+  }
+
+  // Shirt vertical placket (tapeta de camisa) following chest curve + 3 buttons
+  const placketPts = [];
+  for (let i = 0; i <= 4; i++) {
+    const y = vBottomY + 0.008 + (vTopY - vBottomY - 0.014) * (i / 4);
+    placketPts.push(torsoSurfPt(y, 0, 0.0065));
+  }
+  clothItems.push({
+    geo: createSweptLockGeometry(
+      placketPts,
+      0.010, 0.010, 0.010,
+      0.0032, 0.0032, 0.0032,
+      desktop ? 8 : 4, 4,
+      shirtShadow, shirtShadow, shirtShadow,
+      new THREE.Vector3(0, 0.38, 0.05), 0.12
+    ),
+    color: shirtShadow
+  });
+  for (let b = 0; b < 3; b++) {
+    const by = vBottomY + 0.036 + b * ((vTopY - vBottomY - 0.058) * 0.45);
+    const bp = torsoSurfPt(by, 0, 0.0098);
+    clothItems.push({
+      geo: new THREE.CylinderGeometry(0.0040, 0.0040, 0.0032, desktop ? 8 : 6),
+      matrix: makeMatrix(bp.x, bp.y, bp.z, Math.PI * 0.5, 0, 0),
+      color: shirtBtnColor
+    });
+  }
+
+  // Optional crisp tailored necktie for male examiner following exact chest curve
+  if (!isFemale && cfg.tieColor) {
+    const tieDark = tintHex(cfg.tieColor, -14);
+    const knotPt = torsoSurfPt(vTopY - 0.008, 0, 0.010);
+    clothItems.push({
+      geo: new THREE.CylinderGeometry(0.0105, 0.0075, 0.020, 6),
+      matrix: makeMatrix(knotPt.x, knotPt.y + 0.002, knotPt.z, 0.18, 0, 0, 1.12, 1.0, 0.65),
+      color: tieDark
+    });
+    const tiePts = [];
+    for (let i = 0; i <= 4; i++) {
+      const y = vTopY - 0.016 - (vTopY - vBottomY - 0.020) * (i / 4);
+      tiePts.push(torsoSurfPt(y, 0, 0.0105));
+    }
+    clothItems.push({
+      geo: createSweptLockGeometry(
+        tiePts,
+        0.008, 0.013, 0.014,
+        0.0035, 0.0038, 0.0035,
+        desktop ? 8 : 4, 4,
+        tieDark, cfg.tieColor, cfg.tieColor,
+        new THREE.Vector3(0, 0.38, 0.05), 0.14
+      ),
+      color: cfg.tieColor
+    });
+  }
+
+  // 3D Tailored Blazer Notched Lapels (solapas del saco) hugging the exact curved shirt V-border
+  const lapelW = isFemale ? 0.022 : 0.028;
+  for (let s = -1; s <= 1; s += 2) {
+    const lapelPts = [];
+    const lSteps = 5;
+    for (let i = 0; i <= lSteps; i++) {
+      const u = i / lSteps; // 0 = top collar side -> 1 = V button stance
+      const v = 1.0 - u;
+      const y = vBottomY + (vTopY - vBottomY) * v;
+      const phi = s * (Math.max(0.04, vHalfAngleTop * Math.pow(v, 0.92)) + 0.07 * (0.4 + 0.6 * v));
+      const pSurf = torsoSurfPt(y, phi, 0.0078);
+      if (i === 0) {
+        pSurf.y = colY - 0.010;
+      }
+      lapelPts.push(pSurf);
+    }
+    clothItems.push({
+      geo: createSweptLockGeometry(
+        lapelPts,
+        lapelW * 0.56, lapelW, lapelW * 0.42,
+        0.0068, 0.0082, 0.0056,
+        desktop ? 10 : 6, desktop ? 6 : 4,
+        jacketLight, jacketLight, clothColor,
+        new THREE.Vector3(0, 0.38, 0.04), 0.24
+      ),
+      color: jacketLight
+    });
+    // Crisp tailored lapel notch detail on upper chest
+    if (desktop) {
+      const nPt = torsoSurfPt(vTopY - 0.052, s * (vHalfAngleTop * 0.85 + 0.14), 0.0085);
+      clothItems.push({
+        geo: new THREE.BoxGeometry(lapelW * 0.72, 0.012, 0.007),
+        matrix: makeMatrix(nPt.x, nPt.y, nPt.z, 0.08, -s * 0.26, s * 0.46),
+        color: jacketShade
+      });
+    }
+  }
+  // Jacket center closure seam + 2 tailored blazer buttons + left breast pocket welt
+  const seamPts = [
+    torsoSurfPt(vBottomY - 0.004, 0, 0.0045),
+    torsoSurfPt(vBottomY - 0.085, 0, 0.0045),
+    torsoSurfPt(vBottomY - 0.165, 0, 0.0045)
+  ];
+  clothItems.push({
+    geo: createSweptLockGeometry(
+      seamPts, 0.0032, 0.0032, 0.0032, 0.0025, 0.0025, 0.0025, 4, 4,
+      jacketDeep, jacketDeep, jacketDeep, new THREE.Vector3(0, 0.20, 0.05), 0.1
+    ),
+    color: jacketDeep
+  });
+  for (let jb = 0; jb < 2; jb++) {
+    const jbPt = torsoSurfPt(vBottomY - 0.018 - jb * 0.070, 0.08, 0.0075);
+    clothItems.push({
+      geo: new THREE.CylinderGeometry(0.0068, 0.0068, 0.0042, desktop ? 10 : 6),
+      matrix: makeMatrix(jbPt.x, jbPt.y, jbPt.z, Math.PI * 0.5, 0, 0),
+      color: buttonColor
+    });
+  }
+  // Left breast pocket welt sitting cleanly on chest curve
+  const pktPt = torsoSurfPt(isFemale ? 0.365 : 0.388, 0.54, 0.0065);
+  clothItems.push({
+    geo: new THREE.BoxGeometry(0.052, 0.0085, 0.0055),
+    matrix: makeMatrix(pktPt.x, pktPt.y, pktPt.z, 0.04, -0.46, 0.08),
+    color: jacketShade
+  });
+
+  // 1d. Tailored blazer sleeves, elbows, blazer cuffs + crisp protruding shirt cuffs with thickness
+  const limbSegs = desktop ? 10 : 6;
+  const capSegs = desktop ? 3 : 2;
+  const rBicepTop = isFemale ? 0.035 : 0.046;
+  const rElbow = isFemale ? 0.030 : 0.038;
+  const rJacketCuff = isFemale ? 0.026 : 0.032;
+  const rShirtCuff = isFemale ? 0.0235 : 0.0285;
+  const wrists = [];
+
+  const elScaleX = isFemale ? 0.88 : 1.02;
+  const elL = new THREE.Vector3(pose.elL.x * elScaleX, pose.elL.y, pose.elL.z);
+  const elR = new THREE.Vector3(pose.elR.x * elScaleX, pose.elR.y, pose.elR.z);
+  const sides = [
+    { side: -1, sh: shL, el: elL, hd: pose.hdL },
+    { side: 1, sh: shR, el: elR, hd: pose.hdR }
+  ];
+  for (let sIdx = 0; sIdx < sides.length; sIdx++) {
+    const ar = sides[sIdx];
+    const bicep = makeLimbSegment(ar.sh, ar.el, rBicepTop, rElbow, limbSegs, capSegs, 0);
+    clothItems.push({ geo: bicep.geo, matrix: bicep.matrix, color: clothColor });
+    clothItems.push({
+      geo: new THREE.SphereGeometry(rElbow * 1.03, desktop ? 8 : 6, desktop ? 6 : 5),
+      matrix: makeMatrix(ar.el.x, ar.el.y, ar.el.z),
+      color: jacketShade
+    });
+    // Blazer sleeve ends 5.4 cm behind palm center
+    const forearm = makeLimbSegment(ar.el, ar.hd, rElbow * 0.98, rJacketCuff, limbSegs, capSegs, 0.056);
+    clothItems.push({ geo: forearm.geo, matrix: forearm.matrix, color: clothColor });
+
+    // Thick tailored blazer sleeve cuff rim
+    const cuffQuat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), forearm.unit);
+    const jacketCuffPos = forearm.endPos.clone().addScaledVector(forearm.unit, -0.014);
+    clothItems.push({
+      geo: new THREE.CylinderGeometry(rJacketCuff * 1.07, rJacketCuff * 1.11, 0.032, desktop ? 10 : 6),
+      matrix: new THREE.Matrix4().compose(jacketCuffPos, cuffQuat, new THREE.Vector3(1, 1, 1)),
+      color: jacketShade
+    });
+    // Crisp white/blue dress shirt cuff peeking 1.4 cm past blazer cuff with real thickness
+    const shirtCuffPos = forearm.endPos.clone().addScaledVector(forearm.unit, 0.008);
+    clothItems.push({
+      geo: new THREE.CylinderGeometry(rShirtCuff * 1.04, rShirtCuff * 1.06, 0.022, desktop ? 10 : 6),
+      matrix: new THREE.Matrix4().compose(shirtCuffPos, cuffQuat, new THREE.Vector3(1, 1, 1)),
+      color: shirtBright
+    });
+    const wristEnd = forearm.endPos.clone().addScaledVector(forearm.unit, 0.016);
+    wrists.push({
+      side: ar.side,
+      cuffEnd: wristEnd,
+      palmPos: ar.hd,
+      dir: forearm.unit
+    });
+  }
+
+  // 1e. Seated tailored trousers, knee break, socks, and leather dress shoes with soles, heels & laces
+  const legX = isFemale ? 0.088 : 0.098;
   const kneeZ = -0.355;
   const kneeY = 0.025;
   const ankleY = -0.380;
   const ankleZ = -0.345;
   const shoeFloorY = -0.452; // root y=0.46 -> world y=0.008 (rug surface)
   const trouserShade = tintHex(trouserColor, -10);
+  const shoeHighlight = tintHex(shoeColor, 14);
 
   for (let s = -1; s <= 1; s += 2) {
     const xHip = s * legX;
@@ -1933,73 +2579,85 @@ function buildAvatar(cfg, sharedGeos, shadows, mobile) {
     const kneePt = new THREE.Vector3(xKnee, kneeY, kneeZ);
     const anklePt = new THREE.Vector3(xKnee, ankleY, ankleZ);
 
-    // Thigh (tapered trouser leg resting along seat)
-    const thigh = lowerLimb(hipPt, kneePt, isFemale ? 0.068 : 0.074, isFemale ? 0.054 : 0.058, limbSegs, capSegs);
+    const thigh = lowerLimb(hipPt, kneePt, isFemale ? 0.066 : 0.072, isFemale ? 0.052 : 0.057, limbSegs, capSegs);
     clothItems.push({ geo: thigh.geo, matrix: thigh.matrix, color: trouserColor });
 
-    // Knee cap + fabric knee break crease
     clothItems.push(
       {
-        geo: new THREE.SphereGeometry(isFemale ? 0.054 : 0.058, desktop ? 8 : 6, desktop ? 6 : 5),
+        geo: new THREE.SphereGeometry(isFemale ? 0.052 : 0.057, desktop ? 8 : 6, desktop ? 6 : 5),
         matrix: lowerM(xKnee, kneeY, kneeZ, 0, 0, 0, 0.96, 0.96, 1.04),
         color: trouserColor
       },
       {
-        geo: new THREE.BoxGeometry(isFemale ? 0.096 : 0.104, 0.022, 0.034),
+        geo: new THREE.BoxGeometry(isFemale ? 0.094 : 0.102, 0.022, 0.034),
         matrix: lowerM(xKnee, kneeY - 0.022, kneeZ - 0.034, 0.42, 0, 0),
         color: trouserShade
       }
     );
 
-    // Lower trouser shin + cuff hem
-    const shin = lowerLimb(kneePt, anklePt, isFemale ? 0.051 : 0.055, isFemale ? 0.040 : 0.044, limbSegs, capSegs);
+    const shin = lowerLimb(kneePt, anklePt, isFemale ? 0.049 : 0.054, isFemale ? 0.039 : 0.044, limbSegs, capSegs);
     clothItems.push({ geo: shin.geo, matrix: shin.matrix, color: trouserColor });
     clothItems.push({
-      geo: new THREE.CylinderGeometry(isFemale ? 0.043 : 0.047, isFemale ? 0.045 : 0.049, 0.024, desktop ? 8 : 6),
+      geo: new THREE.CylinderGeometry(isFemale ? 0.042 : 0.047, isFemale ? 0.044 : 0.049, 0.024, desktop ? 10 : 6),
       matrix: lowerM(xKnee, ankleY + 0.012, ankleZ),
       color: trouserShade
     });
-
-    // Ankle / sock bridging trouser hem into shoe collar
     clothItems.push({
-      geo: new THREE.CylinderGeometry(0.030, 0.032, 0.052, desktop ? 8 : 6),
+      geo: new THREE.CylinderGeometry(0.029, 0.031, 0.052, desktop ? 8 : 6),
       matrix: lowerM(xKnee, ankleY - 0.022, ankleZ),
       color: sockColor
     });
 
-    // Shoe: upper vamp + rounded toe box + sole + raised heel block
-    const shoeW = isFemale ? 0.074 : 0.084;
-    const shoeLen = isFemale ? 0.195 : 0.215;
+    // Dress shoe: sculpted upper vamp + rounded toe cap + thick protruding welt/sole + heel + hinted laces
+    const shoeW = isFemale ? 0.072 : 0.086;
+    const shoeLen = isFemale ? 0.194 : 0.218;
     const shoeCenterZ = ankleZ - 0.056;
     clothItems.push(
-      // Shoe vamp / quarter upper
+      // Quarter & vamp upper
       {
-        geo: new THREE.BoxGeometry(shoeW, 0.042, shoeLen * 0.72),
+        geo: new THREE.BoxGeometry(shoeW, 0.042, shoeLen * 0.70),
         matrix: lowerM(xKnee, shoeFloorY + 0.032, shoeCenterZ + 0.022),
         color: shoeColor
       },
-      // Rounded toe box
+      // Rounded/almond sculpted toe box
       {
-        geo: new THREE.SphereGeometry(shoeW * 0.5, desktop ? 8 : 6, desktop ? 6 : 5),
-        matrix: lowerM(xKnee, shoeFloorY + 0.024, shoeCenterZ - shoeLen * 0.34, 0, 0, 0, 1.0, 0.56, 1.15),
-        color: shoeColor
+        geo: new THREE.SphereGeometry(shoeW * 0.50, desktop ? 10 : 6, desktop ? 7 : 5),
+        matrix: lowerM(xKnee, shoeFloorY + 0.025, shoeCenterZ - shoeLen * 0.33, 0, 0, 0, 1.0, 0.56, 1.18),
+        color: shoeHighlight
       },
-      // Forefoot + midfoot sole
+      // Instep tongue vamp ridge
       {
-        geo: new THREE.BoxGeometry(shoeW * 1.06, 0.011, shoeLen * 0.74),
-        matrix: lowerM(xKnee, shoeFloorY + 0.0055, shoeCenterZ - shoeLen * 0.13),
+        geo: new THREE.BoxGeometry(shoeW * 0.56, 0.014, shoeLen * 0.32),
+        matrix: lowerM(xKnee, shoeFloorY + 0.050, shoeCenterZ - shoeLen * 0.05, 0.26, 0, 0),
+        color: shoeHighlight
+      },
+      // Thick stitched welt + forefoot/midfoot sole
+      {
+        geo: new THREE.BoxGeometry(shoeW * 1.10, 0.013, shoeLen * 0.78),
+        matrix: lowerM(xKnee, shoeFloorY + 0.0065, shoeCenterZ - shoeLen * 0.12),
         color: soleColor
       },
-      // Distinct heel block under rear third of shoe
+      // Raised dress heel block
       {
-        geo: new THREE.BoxGeometry(shoeW * 0.96, 0.018, shoeLen * 0.28),
-        matrix: lowerM(xKnee, shoeFloorY + 0.009, shoeCenterZ + shoeLen * 0.36),
+        geo: new THREE.BoxGeometry(shoeW * 0.98, 0.020, shoeLen * 0.28),
+        matrix: lowerM(xKnee, shoeFloorY + 0.010, shoeCenterZ + shoeLen * 0.36),
         color: soleColor
       }
     );
+    // Hinted shoelaces (4 crisp bars desktop, 3 phone) across the vamp instep
+    const laceCount = desktop ? 4 : 3;
+    for (let lc = 0; lc < laceCount; lc++) {
+      const lz = shoeCenterZ - shoeLen * (0.14 - lc * 0.068);
+      const ly = shoeFloorY + 0.049 + lc * 0.0042;
+      clothItems.push({
+        geo: new THREE.CylinderGeometry(0.0020, 0.0020, shoeW * 0.44, 5),
+        matrix: lowerM(xKnee, ly, lz, 0, 0, Math.PI * 0.5),
+        color: laceColor
+      });
+    }
   }
 
-  // Optional clipboard for assessor merged into clothMesh (+0 draw calls)
+  // Optional clipboard for assessor merged into clothMesh
   if (cfg.clipboard) {
     const cbBase = makeMatrix(0.02, 0.28, -0.34, -0.98, 0.08, 0.04);
     const cbM = (px, py, pz) => new THREE.Matrix4().multiplyMatrices(cbBase, makeMatrix(px, py, pz));
@@ -2019,388 +2677,519 @@ function buildAvatar(cfg, sharedGeos, shadows, mobile) {
   torsoGroup.add(clothMesh);
 
   // =========================================================================
-  // 2. SINGLE MERGED SKIN MESH (neck, collarbones, wrists, hands + dynamic head & mouth)
+  // 2. BODY SKIN MESH (_skin_body): Neck (wider male + Adam's apple + SCM + trapezius + clavicles)
+  //    + wrists + anatomical hands (larger & knuckled on male; nail beds, creases, opposable thumb)
   // =========================================================================
   const bodySkinItems = [];
-  const headSkinItems = [];
-  const mouthSkinItems = [];
   const skinHex = cfg.skinColor;
-  const skinShade = tintHex(skinHex, -10);
-  const skinSoftShade = tintHex(skinHex, -4);
-  const skinDeepShade = tintHex(skinHex, -22);
-  const lipUpperHex = isFemale ? 0xb05f63 : 0xb58677;
-  const lipLowerHex = isFemale ? 0xc8787b : 0xc69685;
-  const mouthCavityHex = 0x2c1315;
+  const skinShade = tintHex(skinHex, -12);
+  const skinSoftShade = tintHex(skinHex, -5);
+  const skinDeepShade = tintHex(skinHex, -26);
+  const skinWarm = tintHex(skinHex, 6);
 
-  // 2a. Tapered neck extending cleanly from inside collar up into cranium base
-  const neckBotY = torsoTopY - 0.025;
-  const neckTopY = headPivotY + 0.088 * fScale;
+  // 2a. Sculpted anatomical neck (wider male with integrated Adam's apple + SCM ridges; slender female)
+  //     Cleanly seated inside shirt collar (zero skin poking through blazer shoulders!)
+  const neckBotY = torsoTopY - 0.026;
+  const neckTopY = headPivotY + 0.084 * fScale;
   const neckH = neckTopY - neckBotY;
   const neckCenterY = (neckBotY + neckTopY) * 0.5;
-  const neckGeo = new THREE.CylinderGeometry(
-    isFemale ? 0.038 : 0.046,
-    isFemale ? 0.047 : 0.055,
-    neckH,
-    desktop ? 12 : 8,
-    1
-  );
+  const neckTopR = isFemale ? 0.039 : 0.053;
+  const neckBotR = isFemale ? 0.045 : 0.059;
+  const neckGeo = createSculptedNeckGeometry(isFemale, neckTopR, neckBotR, neckH, neckBotY, desktop, skinHex);
   bodySkinItems.push({
     geo: neckGeo,
-    matrix: makeMatrix(0, neckCenterY, 0.012),
+    matrix: makeMatrix(0, neckCenterY, 0.011),
     color: skinHex
   });
 
-  // 2b. Subtle collarbone ridges tucked cleanly inside the open shirt V-neck
-  const clavY = torsoTopY - 0.004;
-  const clavZ = isFemale ? -0.042 : -0.048;
-  const clavR = isFemale ? 0.0048 : 0.0056;
-  const clavLen = isFemale ? 0.050 : 0.060;
+  // Subtle clavicles (collarbones) & suprasternal notch tucked naturally inside open shirt collar V
+  const clavY = torsoTopY + 0.002;
+  const clavZ = isFemale ? -0.035 : -0.044;
+  const clavR = isFemale ? 0.0030 : 0.0038;
+  const clavLen = isFemale ? 0.034 : 0.042;
   bodySkinItems.push(
     {
-      geo: new THREE.CapsuleGeometry(clavR, clavLen, 1, desktop ? 6 : 5),
-      matrix: makeMatrix(-0.030, clavY, clavZ, 0.12, 0.38, 1.48),
-      color: skinHex
+      geo: new THREE.CapsuleGeometry(clavR, clavLen, 1, desktop ? 7 : 5),
+      matrix: makeMatrix(-0.020, clavY, clavZ, 0.08, 0.42, 1.48),
+      color: skinWarm
     },
     {
-      geo: new THREE.CapsuleGeometry(clavR, clavLen, 1, desktop ? 6 : 5),
-      matrix: makeMatrix(0.030, clavY, clavZ, 0.12, -0.38, -1.48),
-      color: skinHex
+      geo: new THREE.CapsuleGeometry(clavR, clavLen, 1, desktop ? 7 : 5),
+      matrix: makeMatrix(0.020, clavY, clavZ, 0.08, -0.42, -1.48),
+      color: skinWarm
     },
     {
       geo: new THREE.SphereGeometry(1, 7, 5),
-      matrix: makeMatrix(0, clavY - 0.008, clavZ + 0.010, 0, 0, 0, 0.038, 0.024, 0.018),
+      matrix: makeMatrix(0, clavY - 0.004, clavZ + 0.006, 0, 0, 0, 0.013, 0.010, 0.008),
       color: skinShade
     }
   );
 
-  // 2c. Smooth wrist transitions + anatomical hands (5 fingers desktop; mitten hands phone)
-  const handScale = isFemale ? 0.88 : 0.98;
+  // 2b. Wrists & anatomical hands (noticeably larger & knuckled on male)
+  const handScale = isFemale ? 0.86 : 1.04;
   for (let w = 0; w < wrists.length; w++) {
     const wr = wrists[w];
     const handYaw = -wr.side * 0.12;
     appendWristTransition(bodySkinItems, wr.cuffEnd, wr.palmPos, handYaw, handScale, desktop, skinHex);
-    appendHandItems(bodySkinItems, wr.side, wr.palmPos, handYaw, handScale, desktop, skinHex);
+    appendHandItems(bodySkinItems, wr.side, wr.palmPos, handYaw, handScale, desktop, skinHex, !isFemale);
   }
 
-  // 2d. Head anatomy in headGroup local coordinates (rotated in place on head gaze updates)
+  const bodySkinGeo = mergeGeometries(bodySkinItems, true);
+  ownedGeos.push(bodySkinGeo);
+  const bodySkinMesh = new THREE.Mesh(bodySkinGeo, skinBodyMat);
+  bodySkinMesh.name = cfg.name + '_skin_body';
+  bodySkinMesh.castShadow = shadows;
+  bodySkinMesh.receiveShadow = shadows;
+  torsoGroup.add(bodySkinMesh);
+
+  // =========================================================================
+  // 3. NAMED FACIAL FEATURE MESHES (8 on desktop, 6 on phone — all real THREE.Mesh!)
+  // =========================================================================
   const headM = (px, py, pz, rx, ry, rz, sx, sy, sz) =>
     makeMatrix(px * fScale, py * fScale, pz * fScale, rx, ry, rz, sx, sy, sz);
+  const headCenter = new THREE.Vector3(0, 0.130 * fScale, 0.005 * fScale);
 
-  const skullCy = 0.132;
-  const chinBottomLocalY = 0.044 * fScale;
-  const skullTopLocalY = (skullCy + 0.088) * fScale;
+  const skullCy = isFemale ? 0.132 : 0.130;
+  const skullRy = isFemale ? 0.087 : 0.091;
+  const chinBottomLocalY = (skullCy - skullRy - (isFemale ? 0.0 : 0.003)) * fScale;
+  const skullTopLocalY = (skullCy + skullRy) * fScale;
   const headHeight = skullTopLocalY - chinBottomLocalY;
 
-  // Single continuous sculpted head base (smooth cranium, sockets, cheekbones, tapering jaw & chin)
-  headSkinItems.push({
-    geo: createSculptedHeadGeometry(isFemale, fScale, desktop, skinHex),
-    color: skinHex
-  });
+  const eyeX = (isFemale ? 0.0268 : 0.0285) * fScale;
+  const eyeY = (isFemale ? 0.130 : 0.128) * fScale;
+  const eyeZ = (isFemale ? -0.0665 : -0.0715) * fScale;
+  const scleraR = (isFemale ? 0.0110 : 0.0112) * fScale;
+  const hairBaseHex = cfg.hairColor;
+  const hairDeepHex = tintHex(hairBaseHex, -16);
+  const hairLightHex = tintHex(hairBaseHex, 14);
 
-  // Sculpted nose with nasal bridge/dorsum, rounded tip, subtle wings (alae) and base shadow (NOT a cone)
-  const noseItems = [
-    // Nasal bridge / dorsum sloping cleanly from nasion between eyes down to tip
-    {
-      geo: new THREE.CapsuleGeometry((isFemale ? 0.0046 : 0.0055) * fScale, 0.024 * fScale, 1, desktop ? 6 : 4),
-      matrix: headM(0, 0.118, -0.0848, 0.32, 0, 0, 0.90, 1.0, 1.24),
-      color: skinHex
-    },
-    // Rounded nasal tip
-    {
-      geo: new THREE.SphereGeometry(1, desktop ? 6 : 5, desktop ? 5 : 4),
-      matrix: headM(0, 0.1035, -0.0925, 0, 0, 0, (isFemale ? 0.0068 : 0.0078) * fScale, 0.0058 * fScale, 0.0072 * fScale),
-      color: skinHex
-    },
-    // Subtle underside columella/nostril shadow beneath nose tip
-    {
-      geo: new THREE.SphereGeometry(1, 5, 3),
-      matrix: headM(0, 0.0998, -0.0875, 0, 0, 0, (isFemale ? 0.0080 : 0.0092) * fScale, 0.0024 * fScale, 0.0048 * fScale),
-      color: skinDeepShade
+  // Helper to build ear geometry (helix rim, antihelix, concha bowl, tragus, earlobe)
+  const buildEarItems = () => {
+    const earItems = [];
+    const earX = (isFemale ? 0.072 : 0.0785) * fScale;
+    const earY = 0.120 * fScale;
+    const earZ = 0.009 * fScale;
+    for (let s = -1; s <= 1; s += 2) {
+      // C-shaped outer helix rim wrapping top & rear of ear
+      const helixPts = [
+        new THREE.Vector3(s * (earX + 0.001 * fScale), earY + 0.007 * fScale, earZ - 0.007 * fScale),
+        new THREE.Vector3(s * (earX + 0.005 * fScale), earY + 0.018 * fScale, earZ - 0.002 * fScale),
+        new THREE.Vector3(s * (earX + 0.006 * fScale), earY + 0.012 * fScale, earZ + 0.010 * fScale),
+        new THREE.Vector3(s * (earX + 0.0045 * fScale), earY - 0.004 * fScale, earZ + 0.010 * fScale),
+        new THREE.Vector3(s * (earX + 0.0015 * fScale), earY - 0.015 * fScale, earZ + 0.002 * fScale)
+      ];
+      earItems.push({
+        geo: createSweptLockGeometry(
+          helixPts,
+          0.0024 * fScale, 0.0032 * fScale, 0.0028 * fScale,
+          0.0020 * fScale, 0.0026 * fScale, 0.0024 * fScale,
+          desktop ? 10 : 6, desktop ? 6 : 4,
+          skinHex, skinWarm, skinHex,
+          headCenter, 0.18
+        ),
+        color: skinHex
+      });
+      // Inner antihelix ridge
+      if (desktop) {
+        const antiPts = [
+          new THREE.Vector3(s * (earX + 0.0025 * fScale), earY + 0.011 * fScale, earZ - 0.001 * fScale),
+          new THREE.Vector3(s * (earX + 0.0032 * fScale), earY + 0.004 * fScale, earZ + 0.005 * fScale),
+          new THREE.Vector3(s * (earX + 0.0022 * fScale), earY - 0.007 * fScale, earZ + 0.004 * fScale)
+        ];
+        earItems.push({
+          geo: createSweptLockGeometry(
+            antiPts,
+            0.0018 * fScale, 0.0022 * fScale, 0.0016 * fScale,
+            0.0016 * fScale, 0.0018 * fScale, 0.0014 * fScale,
+            6, 5, skinSoftShade, skinHex, skinSoftShade, headCenter, 0.16
+          ),
+          color: skinSoftShade
+        });
+      }
+      // Deep shaded concha bowl
+      earItems.push({
+        geo: new THREE.SphereGeometry(1, desktop ? 7 : 5, desktop ? 5 : 3),
+        matrix: makeMatrix(s * (earX + 0.0018 * fScale), earY, earZ + 0.001 * fScale, 0.06, s * 0.16, 0, 0.0032 * fScale, 0.0115 * fScale, 0.0072 * fScale),
+        color: skinDeepShade
+      });
+      // Anterior tragus tab + soft rounded earlobe (lóbulo)
+      earItems.push(
+        {
+          geo: new THREE.SphereGeometry(1, 5, 4),
+          matrix: makeMatrix(s * (earX + 0.0026 * fScale), earY - 0.002 * fScale, earZ - 0.0055 * fScale, 0, 0, 0, 0.0024 * fScale, 0.0040 * fScale, 0.0026 * fScale),
+          color: skinHex
+        },
+        {
+          geo: new THREE.SphereGeometry(1, desktop ? 7 : 5, desktop ? 5 : 4),
+          matrix: makeMatrix(s * (earX + 0.0010 * fScale), earY - 0.0155 * fScale, earZ - 0.0005 * fScale, 0, s * 0.12, 0, 0.0044 * fScale, 0.0064 * fScale, 0.0056 * fScale),
+          color: skinWarm
+        }
+      );
     }
+    return earItems;
+  };
+
+  // 3a. Facial Mesh #1: Sculpted Cranium & Face (_face_head) + lower eyelid rims + inner caruncles
+  const faceHeadItems = [
+    { geo: createSculptedHeadGeometry(isFemale, fScale, desktop, skinHex), color: skinHex }
   ];
+  const caruncleHex = 0xc97b74;
   for (let s = -1; s <= 1; s += 2) {
-    noseItems.push({
-      geo: new THREE.SphereGeometry(1, 5, 3),
-      matrix: headM(s * (isFemale ? 0.0064 : 0.0074), 0.102, -0.0862, 0, -s * 0.25, 0, 0.0046 * fScale, 0.0042 * fScale, 0.0054 * fScale),
-      color: skinShade
-    });
-  }
-  const noseTris = countItemTriangles(noseItems);
-  for (let i = 0; i < noseItems.length; i++) headSkinItems.push(noseItems[i]);
-
-  // Separated upper and lower lips (neutral professional expression; lower lip & cavity animate on speech)
-  const upperLipItems = [
-    {
-      geo: new THREE.CapsuleGeometry((isFemale ? 0.0036 : 0.0035) * fScale, 0.0155 * fScale, 1, desktop ? 5 : 4),
-      matrix: headM(-0.0074, 0.0786, -0.0786, 0, 0.22, 1.48, 1.0, 1.0, 0.78),
-      color: lipUpperHex
-    },
-    {
-      geo: new THREE.CapsuleGeometry((isFemale ? 0.0036 : 0.0035) * fScale, 0.0155 * fScale, 1, desktop ? 5 : 4),
-      matrix: headM(0.0074, 0.0786, -0.0786, 0, -0.22, -1.48, 1.0, 1.0, 0.78),
-      color: lipUpperHex
-    }
-  ];
-  const lowerLipItems = [
-    {
-      geo: new THREE.SphereGeometry(1, desktop ? 6 : 5, desktop ? 4 : 3),
-      matrix: makeMatrix(0, mouthLocalY, mouthLocalZ - 0.0008 * fScale, 0, 0, 0, 0.0152 * fScale, 0.0065 * fScale, 0.0048 * fScale),
-      color: mouthCavityHex
-    },
-    {
-      geo: new THREE.CapsuleGeometry((isFemale ? 0.0041 : 0.0039) * fScale, 0.0185 * fScale, 1, desktop ? 5 : 4),
-      matrix: makeMatrix(0, mouthLocalY - 0.0045 * fScale, mouthLocalZ - 0.0040 * fScale, 0, 0, Math.PI * 0.5, 1.0, 0.88, 0.80),
-      color: lipLowerHex
-    }
-  ];
-  const lipsTris = countItemTriangles(upperLipItems) + countItemTriangles(lowerLipItems);
-  for (let i = 0; i < upperLipItems.length; i++) headSkinItems.push(upperLipItems[i]);
-  for (let i = 0; i < lowerLipItems.length; i++) mouthSkinItems.push(lowerLipItems[i]);
-
-  // Subtle lower eyelid rims (and static upper lid fold on phone tier) framing eye sockets
-  const eyeX = 0.0275 * fScale;
-  const eyeY = 0.128 * fScale;
-  const eyeZ = -0.0685 * fScale;
-  for (let s = -1; s <= 1; s += 2) {
-    headSkinItems.push({
-      geo: new THREE.CapsuleGeometry(0.0018 * fScale, 0.0140 * fScale, 1, 4),
-      matrix: makeMatrix(s * eyeX, eyeY - 0.0086 * fScale, eyeZ - 0.0052 * fScale, 0, -s * 0.14, Math.PI * 0.5 + s * 0.05, 1.0, 1.0, 0.65),
+    // Lower eyelid margin hugging eyeball cleanly
+    faceHeadItems.push({
+      geo: new THREE.CapsuleGeometry(0.0020 * fScale, 0.0155 * fScale, 1, desktop ? 6 : 4),
+      matrix: makeMatrix(s * eyeX, eyeY - 0.0084 * fScale, eyeZ - 0.0054 * fScale, 0, -s * 0.16, Math.PI * 0.5 + s * 0.06, 1.0, 1.0, 0.68),
       color: skinSoftShade
     });
-    if (!desktop) {
-      // Subtle static inclined upper eyelid on mobile where animated blink is disabled
-      headSkinItems.push({
-        geo: new THREE.SphereGeometry(0.0120 * fScale, 7, 3, 0, Math.PI * 2, 0, Math.PI * 0.48),
-        matrix: makeMatrix(s * eyeX, eyeY + 0.0005 * fScale, eyeZ, EYELID_OPEN_X, 0, s * 0.07, 1.08, 0.96, 0.94),
-        color: skinShade
+    // Subtle pink inner tear duct (caruncle) tucked neatly into medial eye corner
+    if (desktop) {
+      faceHeadItems.push({
+        geo: new THREE.SphereGeometry(0.0014 * fScale, 5, 4),
+        matrix: makeMatrix(s * (eyeX - 0.0100 * fScale), eyeY - 0.0014 * fScale, eyeZ - 0.0052 * fScale, 0, 0, 0, 1.0, 0.72, 0.72),
+        color: caruncleHex
       });
     }
+    // On phone tier (blink disabled), merge sculpted thick static upper eyelid into _face_head to keep draw calls <= 60
+    if (!desktop) {
+      const lidR = scleraR * 1.13;
+      faceHeadItems.push(
+        {
+          geo: new THREE.SphereGeometry(lidR, 9, 4, 0, Math.PI * 2, 0, Math.PI * 0.52),
+          matrix: makeMatrix(s * eyeX, eyeY + 0.0006 * fScale, eyeZ, EYELID_OPEN_X, 0, s * 0.07, 1.10, 0.98, 0.96),
+          color: skinShade
+        },
+        {
+          geo: new THREE.SphereGeometry(lidR * 1.02, 8, 1, 0, Math.PI * 2, Math.PI * 0.46, Math.PI * 0.08),
+          matrix: makeMatrix(s * eyeX, eyeY + 0.0006 * fScale, eyeZ, EYELID_OPEN_X, 0, s * 0.07, 1.10, 0.98, 0.96),
+          color: hairDeepHex
+        }
+      );
+    }
+  }
+  // On phone, ears merge into _face_head; on desktop, ears get their own named mesh _face_ears
+  const earItemsBuilt = buildEarItems();
+  if (!desktop) {
+    for (let i = 0; i < earItemsBuilt.length; i++) faceHeadItems.push(earItemsBuilt[i]);
+  }
+  const faceHeadGeo = mergeGeometries(faceHeadItems, true);
+  ownedGeos.push(faceHeadGeo);
+  const faceHeadMesh = new THREE.Mesh(faceHeadGeo, skinFaceMat);
+  faceHeadMesh.name = cfg.name + '_face_head';
+  faceHeadMesh.castShadow = shadows;
+  faceHeadMesh.receiveShadow = shadows;
+  headGroup.add(faceHeadMesh);
+
+  // Desktop Facial Mesh #7: Dedicated Sculpted Ears (_face_ears)
+  if (desktop) {
+    const earsGeo = mergeGeometries(earItemsBuilt, true);
+    ownedGeos.push(earsGeo);
+    const earsMesh = new THREE.Mesh(earsGeo, skinFaceMat);
+    earsMesh.name = cfg.name + '_face_ears';
+    earsMesh.castShadow = shadows;
+    earsMesh.receiveShadow = shadows;
+    headGroup.add(earsMesh);
   }
 
-  // Two flat ears tucked tightly against the cranium
-  const earItems = [];
-  const earX = isFemale ? 0.072 : 0.076;
+  // 3b. Facial Mesh #2: Sculpted Nose (_face_nose) — straight wide-base male vs delicate female, wings & nostrils
+  const noseItems = [];
+  const noseTopZ = isFemale ? -0.080 : -0.087;
+  const noseTipZ = isFemale ? -0.096 : -0.104;
+  const noseTipY = isFemale ? 0.1065 : 0.1030;
+  const noseBridgePts = [
+    new THREE.Vector3(0, 0.137 * fScale, noseTopZ * fScale),
+    new THREE.Vector3(0, 0.123 * fScale, ((noseTopZ + noseTipZ) * 0.49 + (isFemale ? 0.0014 : -0.0004)) * fScale),
+    new THREE.Vector3(0, (noseTipY + 0.002) * fScale, (noseTipZ + 0.001) * fScale)
+  ];
+  noseItems.push(
+    // Straight sculpted nasal dorsum/bridge
+    {
+      geo: createSweptLockGeometry(
+        noseBridgePts,
+        (isFemale ? 0.0044 : 0.0060) * fScale,
+        (isFemale ? 0.0052 : 0.0068) * fScale,
+        (isFemale ? 0.0064 : 0.0084) * fScale,
+        (isFemale ? 0.0048 : 0.0062) * fScale,
+        (isFemale ? 0.0058 : 0.0074) * fScale,
+        (isFemale ? 0.0062 : 0.0076) * fScale,
+        desktop ? 8 : 5, desktop ? 8 : 5,
+        skinSoftShade, skinHex, skinWarm,
+        headCenter, 0.12
+      ),
+      color: skinHex
+    },
+    // Sculpted nasal tip (firmer/broader on male, softer/smaller on female)
+    {
+      geo: new THREE.SphereGeometry(1, desktop ? 10 : 6, desktop ? 8 : 5),
+      matrix: headM(0, noseTipY, noseTipZ + 0.002, 0, 0, 0, (isFemale ? 0.0070 : 0.0088) * fScale, (isFemale ? 0.0058 : 0.0066) * fScale, (isFemale ? 0.0068 : 0.0078) * fScale),
+      color: skinWarm
+    },
+    // Central columella dividing nostrils underneath nose tip
+    {
+      geo: new THREE.CapsuleGeometry((isFemale ? 0.0022 : 0.0028) * fScale, 0.0068 * fScale, 1, 5),
+      matrix: headM(0, noseTipY - 0.0040, noseTipZ + 0.0078, Math.PI * 0.5 - 0.20, 0, 0),
+      color: skinShade
+    }
+  );
+  // Left & right nasal wings (alas nasales) + recessed dark nostrils (fosas nasales)
+  const wingX = isFemale ? 0.0078 : 0.0104;
+  const nostrilHex = 0x3a2018;
   for (let s = -1; s <= 1; s += 2) {
-    earItems.push(
-      // Flat outer helix shell hugging the temporal skull
+    noseItems.push(
+      // Alar wing flaring out on each side of nasal base
       {
-        geo: new THREE.SphereGeometry(1, desktop ? 6 : 5, desktop ? 4 : 3),
-        matrix: headM(s * earX, 0.121, 0.008, 0.06, s * 0.16, 0, 0.0046 * fScale, 0.0175 * fScale, 0.0110 * fScale),
-        color: skinHex
+        geo: new THREE.SphereGeometry(1, desktop ? 8 : 5, desktop ? 6 : 4),
+        matrix: headM(s * wingX, noseTipY - 0.0022, noseTipZ + 0.0082, 0.10, -s * 0.28, 0, (isFemale ? 0.0046 : 0.0062) * fScale, (isFemale ? 0.0044 : 0.0052) * fScale, (isFemale ? 0.0058 : 0.0072) * fScale),
+        color: skinSoftShade
       },
-      // Soft recessed inner concha hollow
+      // Dark recessed nostril opening tucked cleanly beneath the alar wing
       {
-        geo: new THREE.SphereGeometry(1, 5, 3),
-        matrix: headM(s * (earX + 0.0014), 0.120, 0.006, 0.06, s * 0.16, 0, 0.0026 * fScale, 0.0112 * fScale, 0.0068 * fScale),
-        color: skinDeepShade
+        geo: new THREE.SphereGeometry(1, desktop ? 7 : 5, desktop ? 5 : 3),
+        matrix: headM(s * (wingX * 0.56), noseTipY - 0.0052, noseTipZ + 0.0076, 0.22, -s * 0.24, 0, (isFemale ? 0.0024 : 0.0033) * fScale, (isFemale ? 0.0014 : 0.0018) * fScale, (isFemale ? 0.0036 : 0.0046) * fScale),
+        color: nostrilHex
       }
     );
-    if (desktop) {
-      // Soft earlobe
-      earItems.push({
-        geo: new THREE.SphereGeometry(1, 4, 3),
-        matrix: headM(s * (earX - 0.001), 0.105, 0.005, 0, s * 0.12, 0, 0.0040 * fScale, 0.0056 * fScale, 0.0052 * fScale),
-        color: skinHex
+  }
+  const noseGeo = mergeGeometries(noseItems, true);
+  ownedGeos.push(noseGeo);
+  const noseMesh = new THREE.Mesh(noseGeo, skinFaceMat);
+  noseMesh.name = cfg.name + '_face_nose';
+  noseMesh.castShadow = shadows;
+  noseMesh.receiveShadow = shadows;
+  headGroup.add(noseMesh);
+
+  // 3c. Facial Mesh #3: Sculpted Upper Lip (_face_lips) — vermilion Cupid's bow + commissures (thinner on male)
+  //     Cleanly closed neutral expression at rest (zero teeth/cavity peeking out!)
+  const lipUpperHex = isFemale ? 0xb8666a : 0xb48473;
+  const lipLowerHex = isFemale ? 0xc9797d : 0xc0907f;
+  const lipBorderHex = isFemale ? 0xa5585c : 0xa57869;
+  const commissureHex = tintHex(skinHex, -26);
+  const lipW = (isFemale ? 0.0220 : 0.0250) * fScale;
+  const upLipY = mouthLocalY + (isFemale ? 0.0015 : 0.0010) * fScale;
+  const upLipZ = mouthLocalZ - (isFemale ? 0.0020 : 0.0016) * fScale;
+  const upThick = (isFemale ? 0.0033 : 0.0021) * fScale;
+  const upDepth = (isFemale ? 0.0034 : 0.0023) * fScale;
+
+  const upperLipPts = [
+    new THREE.Vector3(-lipW, upLipY - 0.0015 * fScale, upLipZ + 0.0072 * fScale),
+    new THREE.Vector3(-lipW * 0.50, upLipY + 0.0008 * fScale, upLipZ + 0.0014 * fScale),
+    new THREE.Vector3(-lipW * 0.16, upLipY + (isFemale ? 0.0020 : 0.0010) * fScale, upLipZ - 0.0012 * fScale),
+    new THREE.Vector3(0, upLipY + (isFemale ? 0.0007 : 0.0003) * fScale, upLipZ - 0.0014 * fScale), // Cupid's bow center dip
+    new THREE.Vector3(lipW * 0.16, upLipY + (isFemale ? 0.0020 : 0.0010) * fScale, upLipZ - 0.0012 * fScale),
+    new THREE.Vector3(lipW * 0.50, upLipY + 0.0008 * fScale, upLipZ + 0.0014 * fScale),
+    new THREE.Vector3(lipW, upLipY - 0.0015 * fScale, upLipZ + 0.0072 * fScale)
+  ];
+  const upperLipItems = [
+    {
+      geo: createSweptLockGeometry(
+        upperLipPts,
+        upThick * 0.36, upThick, upThick * 0.36,
+        upDepth * 0.44, upDepth, upDepth * 0.44,
+        desktop ? 14 : 8, desktop ? 7 : 5,
+        lipBorderHex, lipUpperHex, lipBorderHex,
+        headCenter, 0.10
+      ),
+      color: lipUpperHex
+    }
+  ];
+  // Defined mouth corners / commissures (comisuras) shading cleanly into cheeks
+  for (let s = -1; s <= 1; s += 2) {
+    upperLipItems.push({
+      geo: new THREE.SphereGeometry(1, 6, 4),
+      matrix: makeMatrix(s * (lipW + 0.0008 * fScale), upLipY - 0.0016 * fScale, upLipZ + 0.0070 * fScale, 0, 0, 0, 0.0022 * fScale, 0.0014 * fScale, 0.0020 * fScale),
+      color: commissureHex
+    });
+  }
+  const upperLipGeo = mergeGeometries(upperLipItems, true);
+  ownedGeos.push(upperLipGeo);
+  const upperLipMesh = new THREE.Mesh(upperLipGeo, lipMat);
+  upperLipMesh.name = cfg.name + '_face_lips';
+  headGroup.add(upperLipMesh);
+
+  // 3d. Facial Mesh #4: Sculpted Lower Lip & Recessed Oral Cavity (_face_mouth inside jawGroup — TTS animated!)
+  const loThick = (isFemale ? 0.0038 : 0.0024) * fScale;
+  const loDepth = (isFemale ? 0.0040 : 0.0026) * fScale;
+  const loLipY = (mouthLocalY - (isFemale ? 0.0017 : 0.0012) * fScale) - jawPivotY;
+  const loLipZ = (mouthLocalZ - (isFemale ? 0.0015 : 0.0011) * fScale) - jawPivotZ;
+  const lowerLipPts = [
+    new THREE.Vector3(-lipW * 0.94, loLipY + 0.0016 * fScale, loLipZ + 0.0072 * fScale),
+    new THREE.Vector3(-lipW * 0.44, loLipY - 0.0005 * fScale, loLipZ + 0.0014 * fScale),
+    new THREE.Vector3(0, loLipY - 0.0012 * fScale, loLipZ - 0.0008 * fScale),
+    new THREE.Vector3(lipW * 0.44, loLipY - 0.0005 * fScale, loLipZ + 0.0014 * fScale),
+    new THREE.Vector3(lipW * 0.94, loLipY + 0.0016 * fScale, loLipZ + 0.0072 * fScale)
+  ];
+  const mouthCavityHex = 0x261012;
+  const teethHex = 0xe4dfd5;
+  const lowerLipItems = [
+    {
+      geo: createSweptLockGeometry(
+        lowerLipPts,
+        loThick * 0.36, loThick, loThick * 0.36,
+        loDepth * 0.42, loDepth, loDepth * 0.42,
+        desktop ? 12 : 7, desktop ? 7 : 5,
+        lipBorderHex, lipLowerHex, lipBorderHex,
+        new THREE.Vector3(0, 0.02 * fScale, 0.02 * fScale), 0.10
+      ),
+      color: lipLowerHex
+    },
+    // Recessed dark inner oral cavity (tucked well behind closed lips; revealed cleanly when jaw opens on TTS)
+    {
+      geo: new THREE.SphereGeometry(1, desktop ? 8 : 5, desktop ? 6 : 4),
+      matrix: makeMatrix(0, loLipY + 0.0020 * fScale, loLipZ + 0.0092 * fScale, 0, 0, 0, lipW * 0.62, 0.0046 * fScale, 0.0044 * fScale),
+      color: mouthCavityHex
+    },
+    // Subtle rounded lower teeth tucked strictly inside cavity (never poking corners out!)
+    {
+      geo: new THREE.SphereGeometry(1, 6, 4),
+      matrix: makeMatrix(0, loLipY + 0.0016 * fScale, loLipZ + 0.0070 * fScale, 0, 0, 0, lipW * 0.46, 0.0020 * fScale, 0.0022 * fScale),
+      color: teethHex
+    }
+  ];
+  const lowerLipGeo = mergeGeometries(lowerLipItems, true);
+  ownedGeos.push(lowerLipGeo);
+  const lowerLipMesh = new THREE.Mesh(lowerLipGeo, lipMat);
+  lowerLipMesh.name = cfg.name + '_face_mouth';
+  jawGroup.add(lowerLipMesh);
+
+  // 3e. Facial Mesh #5: Volumetric Shingled Eyebrows (_face_eyebrows — overlapping hair tufts, NEVER a box or zigzag!)
+  //     Male: thicker, denser, lower along brow ridge, firm straight horizontal line
+  //     Female: finer, sleeker, higher, gracefully arched
+  const browItems = [];
+  const browRootHex = tintHex(hairBaseHex, -18);
+  const browTipHex = tintHex(hairBaseHex, -4);
+  const browCurveY = u => isFemale
+    ? (0.1462 + 0.0062 * Math.sin(Math.pow(u, 0.85) * Math.PI * 0.88) - 0.0016 * u * u)
+    : (0.1414 + 0.0022 * Math.sin(u * Math.PI * 0.86) - 0.0014 * Math.max(0, u - 0.68));
+  const browCurveZ = u => (isFemale ? -0.0802 : -0.0886) + 0.0135 * u * u;
+  const tuftCount = desktop ? 11 : 6;
+
+  for (let s = -1; s <= 1; s += 2) {
+    // Soft tapered core strand anchoring the overlapping hair tufts seamlessly
+    const corePts = [];
+    for (let c = 0; c <= 5; c++) {
+      const u = c / 5;
+      corePts.push(new THREE.Vector3(
+        s * (0.0110 + u * 0.0335) * fScale,
+        browCurveY(u) * fScale,
+        (browCurveZ(u) + 0.0006) * fScale
+      ));
+    }
+    browItems.push({
+      geo: createSweptLockGeometry(
+        corePts,
+        (isFemale ? 0.0012 : 0.0024) * fScale,
+        (isFemale ? 0.0014 : 0.0028) * fScale,
+        (isFemale ? 0.0006 : 0.0011) * fScale,
+        (isFemale ? 0.0009 : 0.0017) * fScale,
+        (isFemale ? 0.0011 : 0.0019) * fScale,
+        (isFemale ? 0.0005 : 0.0008) * fScale,
+        desktop ? 8 : 5, 4,
+        browRootHex, hairBaseHex, browTipHex,
+        headCenter, 0.16
+      ),
+      color: browRootHex
+    });
+
+    // Smoothly shingled overlapping directional hair tufts sweeping gently outward along the brow arch
+    for (let k = 0; k < tuftCount; k++) {
+      const u0 = k / (tuftCount + 1);
+      const u1 = Math.min(1.0, u0 + 0.24);
+      const um = (u0 + u1) * 0.5;
+      const bx0 = s * (0.0110 + u0 * 0.0335) * fScale;
+      const bxm = s * (0.0110 + um * 0.0335) * fScale;
+      const bx1 = s * (0.0110 + u1 * 0.0335) * fScale;
+      const taper = 1.0 - 0.50 * Math.pow(u0, 1.4);
+      const wTuft = (isFemale ? 0.0010 : 0.0020) * taper * fScale;
+      const tTuft = (isFemale ? 0.0009 : 0.0017) * taper * fScale;
+      const yLift = (isFemale ? 0.0005 : 0.0011) * (1.0 - u0 * 0.6) * fScale;
+
+      browItems.push({
+        geo: createSweptLockGeometry(
+          [
+            new THREE.Vector3(bx0, (browCurveY(u0) - 0.0004) * fScale, (browCurveZ(u0) + 0.0005) * fScale),
+            new THREE.Vector3(bxm, browCurveY(um) * fScale + yLift * 0.5, (browCurveZ(um) - 0.0007) * fScale),
+            new THREE.Vector3(bx1, browCurveY(u1) * fScale + yLift, (browCurveZ(u1) - 0.0002) * fScale)
+          ],
+          wTuft * 0.80, wTuft, wTuft * 0.30,
+          tTuft * 0.80, tTuft, tTuft * 0.30,
+          3, 4,
+          browRootHex, hairBaseHex, browTipHex,
+          headCenter, 0.18
+        ),
+        color: browRootHex
       });
     }
   }
-  const earsTris = countItemTriangles(earItems);
-  for (let i = 0; i < earItems.length; i++) headSkinItems.push(earItems[i]);
+  const browGeo = mergeGeometries(browItems, true);
+  ownedGeos.push(browGeo);
+  const browMesh = new THREE.Mesh(browGeo, hairMat);
+  browMesh.name = cfg.name + '_face_eyebrows';
+  browMesh.castShadow = shadows;
+  headGroup.add(browMesh);
 
-  const skinRig = mergeAvatarSkinGeometry(bodySkinItems, headSkinItems, mouthSkinItems, headPivotY);
-  skinRig.lastRx = NaN;
-  skinRig.lastRy = NaN;
-  skinRig.lastRz = NaN;
-  skinRig.lastMs = NaN;
-  skinRig.lastDrop = NaN;
-  ownedGeos.push(skinRig.geo);
-  const skinMesh = new THREE.Mesh(skinRig.geo, skinMat);
-  skinMesh.name = cfg.name + '_skin';
-  skinMesh.castShadow = shadows;
-  skinMesh.receiveShadow = shadows;
-  torsoGroup.add(skinMesh);
-
-  // =========================================================================
-  // 3. HAIR MESH (3 layers desktop: cap, side volume, sculpted top/fringe; 2 layers phone)
-  //    + natural forehead hairline contour (no helmet edge) + sculpted thin eyebrows
-  //    Female variant adds shoulder-length back drape mesh (same hairMat)
-  // =========================================================================
-  const hairItems = [];
-  const hairBaseHex = cfg.hairColor;
-  const hairDeepHex = tintHex(hairBaseHex, -14);
-  const hairRootHex = tintHex(hairBaseHex, -9);
-  const hairLightHex = tintHex(hairBaseHex, 10);
-  const browHex = tintHex(hairBaseHex, -14);
-  const hM = (px, py, pz, rx, ry, rz, sx, sy, sz) =>
-    makeMatrix(px * fScale, py * fScale, pz * fScale, rx, ry, rz, sx, sy, sz);
-
-  // Layer 1: Sculpted crown hair cap with contoured forehead hairline & root shading (zero helmet seam)
-  const capGeo = createSculptedHairCapGeometry(isFemale, fScale, desktop, hairBaseHex);
-  const hairlineTris = countItemTriangles([{ geo: capGeo }]);
-  hairItems.push({
-    geo: capGeo,
-    color: hairBaseHex
-  });
-  const hairTopLocalY = (0.145 + 0.087) * fScale;
-
-  // Layer 2: Organic side volume & back nape (hugging head cleanly — never detached earmuffs)
-  if (isFemale) {
-    for (let s = -1; s <= 1; s += 2) {
-      hairItems.push(
-        {
-          geo: new THREE.SphereGeometry(1, desktop ? 8 : 6, desktop ? 6 : 5),
-          matrix: hM(s * 0.063, 0.130, 0.018, 0.04, 0, -s * 0.05, 0.017 * fScale, 0.054 * fScale, 0.054 * fScale),
-          color: hairDeepHex
-        },
-        {
-          geo: new THREE.CapsuleGeometry(0.0145 * fScale, 0.118 * fScale, 2, desktop ? 7 : 5),
-          matrix: hM(s * 0.063, 0.036, 0.032, 0.08, 0, -s * 0.03, 0.78, 1.0, 1.12),
-          color: hairBaseHex
-        }
-      );
-    }
-    hairItems.push({
-      geo: new THREE.SphereGeometry(1, desktop ? 10 : 7, desktop ? 7 : 5),
-      matrix: hM(0, 0.122, 0.052, 0.10, 0, 0, 0.072 * fScale, 0.058 * fScale, 0.044 * fScale),
-      color: hairDeepHex
-    });
-  } else {
-    for (let s = -1; s <= 1; s += 2) {
-      // Sleek temporal & parietal hair hugging closely above the ears
-      hairItems.push(
-        {
-          geo: new THREE.SphereGeometry(1, desktop ? 8 : 6, desktop ? 6 : 5),
-          matrix: hM(s * 0.065, 0.145, 0.014, 0.06, 0, -s * 0.05, 0.015 * fScale, 0.038 * fScale, 0.050 * fScale),
-          color: hairDeepHex
-        },
-        // Neat tapered sideburn tucked in front of ear
-        {
-          geo: new THREE.CapsuleGeometry(0.0050 * fScale, 0.020 * fScale, 1, 5),
-          matrix: hM(s * 0.070, 0.126, -0.003, 0.06, 0, 0, 0.50, 1.0, 1.05),
-          color: hairDeepHex
-        }
-      );
-    }
-    // Smooth tapered back-of-head occiput & nape volume
-    hairItems.push({
-      geo: new THREE.SphereGeometry(1, desktop ? 10 : 7, desktop ? 7 : 5),
-      matrix: hM(0, 0.116, 0.056, 0.10, 0, 0, 0.071 * fScale, 0.048 * fScale, 0.040 * fScale),
-      color: hairDeepHex
-    });
-  }
-
-  // Layer 3: Sculpted top/fringe sweep sitting cleanly ABOVE the hairline (desktop only; phone keeps 2 layers)
-  if (desktop) {
-    if (isFemale) {
-      hairItems.push(
-        {
-          geo: new THREE.SphereGeometry(1, 10, 7),
-          matrix: hM(-0.016, 0.194, -0.018, 0.24, 0.20, 0.12, 0.052 * fScale, 0.023 * fScale, 0.046 * fScale),
-          color: hairLightHex
-        },
-        {
-          geo: new THREE.SphereGeometry(1, 8, 6),
-          matrix: hM(0.026, 0.192, -0.022, 0.22, -0.22, -0.12, 0.044 * fScale, 0.021 * fScale, 0.042 * fScale),
-          color: hairBaseHex
-        }
-      );
-    } else {
-      // Smooth contoured side-parted male top volume blended cleanly into crown & hairline
-      hairItems.push(
-        {
-          geo: new THREE.SphereGeometry(1, 10, 7),
-          matrix: hM(-0.010, 0.198, -0.022, 0.22, 0.14, 0.08, 0.058 * fScale, 0.021 * fScale, 0.044 * fScale),
-          color: hairLightHex
-        },
-        {
-          geo: new THREE.SphereGeometry(1, 8, 6),
-          matrix: hM(0.032, 0.192, -0.026, 0.20, -0.18, -0.10, 0.038 * fScale, 0.018 * fScale, 0.036 * fScale),
-          color: hairBaseHex
-        }
-      );
-    }
-  }
-
-  // Sculpted thin eyebrows (2 gently arched segments per brow hugging the brow ridge — calm, neutral professional)
-  const browItems = [];
-  const browR = (isFemale ? 0.0019 : 0.0026) * fScale;
-  for (let s = -1; s <= 1; s += 2) {
-    // Inner/medial brow body
-    browItems.push({
-      geo: new THREE.CapsuleGeometry(browR, 0.0145 * fScale, 1, 4),
-      matrix: headM(s * 0.020, 0.1450, -0.0815, 0, -s * 0.24, Math.PI * 0.5 + s * (isFemale ? 0.08 : 0.04), 1.0, 1.0, 0.65),
-      color: browHex
-    });
-    // Outer/lateral brow tail tapering gently along temple curve
-    browItems.push({
-      geo: new THREE.CapsuleGeometry(browR * 0.80, 0.0125 * fScale, 1, 4),
-      matrix: headM(s * 0.0345, 0.1452, -0.0755, 0, -s * 0.56, Math.PI * 0.5 - s * (isFemale ? 0.04 : 0.03), 1.0, 1.0, 0.65),
-      color: browHex
-    });
-  }
-  const eyebrowsTris = countItemTriangles(browItems);
-  for (let i = 0; i < browItems.length; i++) hairItems.push(browItems[i]);
-
-  const hairGeo = mergeGeometries(hairItems, true);
-  ownedGeos.push(hairGeo);
-  const hairMesh = new THREE.Mesh(hairGeo, hairMat);
-  hairMesh.name = cfg.name + '_hair';
-  hairMesh.castShadow = shadows;
-  headGroup.add(hairMesh);
-
-  // Female shoulder-length back hair volume (separate mesh on headGroup, stays clear of chair backrest)
-  if (isFemale) {
-    const drapeItems = [
-      {
-        geo: new THREE.SphereGeometry(1, desktop ? 10 : 8, desktop ? 8 : 6),
-        matrix: hM(0, 0.062, 0.048, 0.08, 0, 0, 0.074 * fScale, 0.098 * fScale, 0.044 * fScale),
-        color: hairDeepHex
-      },
-      {
-        geo: new THREE.CapsuleGeometry(0.044 * fScale, 0.078 * fScale, 2, desktop ? 8 : 6),
-        matrix: hM(0, 0.006, 0.054, 0.10, 0, 0, 1.12, 1.0, 0.54),
-        color: hairBaseHex
-      }
-    ];
-    const drapeGeo = mergeGeometries(drapeItems, true);
-    ownedGeos.push(drapeGeo);
-    const drapeMesh = new THREE.Mesh(drapeGeo, hairMat);
-    drapeMesh.name = 'hair_drape';
-    drapeMesh.castShadow = shadows;
-    headGroup.add(drapeMesh);
-  }
-
-  // =========================================================================
-  // 4. EYES (concentric sclera + iris + pupil spherical shells; inclined upper eyelids on desktop)
-  // =========================================================================
+  // 3f. Facial Mesh #6: Detailed Eyes (_eyes inside eyesGroup) — shaded sclera, iris with limbal ring,
+  //     inner iris collarette, pupil, and crisp corneal specular catchlight!
   const eyesGroup = new THREE.Group();
   eyesGroup.position.set(0, eyeY, 0);
   eyesGroup.rotation.order = 'YXZ';
   headGroup.add(eyesGroup);
 
   const eyeItems = [];
-  const scleraR = 0.0108 * fScale;
   const irisHex = cfg.irisColor || 0x4b3b2c;
+  const limbalHex = tintHex(irisHex, -44);
+  const irisInnerHex = tintHex(irisHex, 24);
 
   for (let s = -1; s <= 1; s += 2) {
     const ex = s * eyeX;
-    // Concentric sclera eyeball seated inside orbital socket
+    // Shaded warm-ivory sclera eyeball (subtle darker peripheral corners so eyes never look chalk-flat)
+    const scGeo = new THREE.SphereGeometry(scleraR, desktop ? 14 : 9, desktop ? 10 : 6);
+    const scPos = scGeo.attributes.position;
+    const scCols = new Float32Array(scPos.count * 3);
+    const scFront = new THREE.Color(0xf5f1ea);
+    const scEdge = new THREE.Color(0xd2c4bc);
+    const tmpC = new THREE.Color();
+    for (let i = 0; i < scPos.count; i++) {
+      const nz = -scPos.getZ(i) / scleraR; // +1 straight forward
+      const edgeMix = clamp((0.68 - nz) / 0.85, 0, 1);
+      tmpC.copy(scFront).lerp(scEdge, edgeMix);
+      scCols[i * 3] = tmpC.r;
+      scCols[i * 3 + 1] = tmpC.g;
+      scCols[i * 3 + 2] = tmpC.b;
+    }
+    scGeo.setAttribute('color', new THREE.BufferAttribute(scCols, 3));
     eyeItems.push({
-      geo: new THREE.SphereGeometry(scleraR, desktop ? 10 : 7, desktop ? 7 : 5),
-      matrix: makeMatrix(ex, 0, eyeZ, 0, 0, 0, 1.06, 0.94, 0.92),
-      color: 0xf3f0ea
+      geo: scGeo,
+      matrix: makeMatrix(ex, 0, eyeZ, 0, 0, 0, 1.06, 0.95, 0.94),
+      color: 0xf5f1ea
     });
-    // Concentric iris spherical cap (pole rotated -PI/2 around X to face straight -Z)
+    // Outer dark iris limbal ring (anillo limbal)
     eyeItems.push({
-      geo: new THREE.SphereGeometry(scleraR * 1.032, desktop ? 10 : 7, desktop ? 3 : 2, 0, Math.PI * 2, 0, 0.56),
-      matrix: makeMatrix(ex, 0, eyeZ, -Math.PI * 0.5, 0, 0, 1.06, 0.94, 0.92),
+      geo: new THREE.SphereGeometry(scleraR * 1.022, desktop ? 14 : 9, 2, 0, Math.PI * 2, 0, 0.56),
+      matrix: makeMatrix(ex, 0, eyeZ, -Math.PI * 0.5, 0, 0, 1.06, 0.95, 0.94),
+      color: limbalHex
+    });
+    // Mid iris ring (rich iris color)
+    eyeItems.push({
+      geo: new THREE.SphereGeometry(scleraR * 1.036, desktop ? 14 : 9, 2, 0, Math.PI * 2, 0, 0.48),
+      matrix: makeMatrix(ex, 0, eyeZ, -Math.PI * 0.5, 0, 0, 1.06, 0.95, 0.94),
       color: irisHex
     });
-    // Concentric pupil spherical cap
+    // Inner iris collarette ring (subtle warm glow around pupil)
     eyeItems.push({
-      geo: new THREE.SphereGeometry(scleraR * 1.055, desktop ? 8 : 6, 2, 0, Math.PI * 2, 0, 0.27),
-      matrix: makeMatrix(ex, 0, eyeZ, -Math.PI * 0.5, 0, 0, 1.06, 0.94, 0.92),
-      color: 0x101114
+      geo: new THREE.SphereGeometry(scleraR * 1.046, desktop ? 12 : 8, 2, 0, Math.PI * 2, 0, 0.34),
+      matrix: makeMatrix(ex, 0, eyeZ, -Math.PI * 0.5, 0, 0, 1.06, 0.95, 0.94),
+      color: irisInnerHex
+    });
+    // Deep black pupil
+    eyeItems.push({
+      geo: new THREE.SphereGeometry(scleraR * 1.058, desktop ? 10 : 7, 2, 0, Math.PI * 2, 0, 0.24),
+      matrix: makeMatrix(ex, 0, eyeZ, -Math.PI * 0.5, 0, 0, 1.06, 0.95, 0.94),
+      color: 0x0a0b0e
+    });
+    // Crisp corneal specular catchlight (brillo especular toward left window key light)
+    eyeItems.push({
+      geo: new THREE.SphereGeometry(scleraR * 0.145, 6, 4),
+      matrix: makeMatrix(ex - 0.0022 * fScale, 0.0023 * fScale, eyeZ - scleraR * 0.97, 0, 0, 0, 1.0, 1.0, 0.45),
+      color: 0xffffff
     });
   }
   const eyesGeo = mergeGeometries(eyeItems, true);
@@ -2409,6 +3198,7 @@ function buildAvatar(cfg, sharedGeos, shadows, mobile) {
   eyesMesh.name = cfg.name + '_eyes';
   eyesGroup.add(eyesMesh);
 
+  // 3g. Desktop Facial Mesh #8: Thick Sculpted Upper Eyelids + Eyelashes (_eyelids inside eyelidPivot)
   let eyelidPivot = null;
   if (desktop) {
     eyelidPivot = new THREE.Group();
@@ -2418,43 +3208,376 @@ function buildAvatar(cfg, sharedGeos, shadows, mobile) {
     eyesGroup.add(eyelidPivot);
 
     const lidItems = [];
-    const lidR = 0.0122 * fScale;
-    const lidSkinHex = tintHex(skinHex, -12);
-    const lashHex = tintHex(hairBaseHex, -22);
+    const lidR = scleraR * 1.12;
+    const lidSkinHex = tintHex(skinHex, -10);
+    const lidCreaseHex = tintHex(skinHex, -24);
+    const lashHex = tintHex(hairBaseHex, -26);
+
     for (let s = -1; s <= 1; s += 2) {
-      // Upper eyelid cap with gentle natural lateral inclination (outer corner lifted slightly)
-      lidItems.push({
-        geo: new THREE.SphereGeometry(lidR, 8, 4, 0, Math.PI * 2, 0, Math.PI * 0.52),
-        matrix: makeMatrix(s * eyeX, 0, 0, 0, 0, s * 0.07, 1.10, 0.98, 0.94),
-        color: lidSkinHex
-      });
-      // Thin dark upper lashline strip along lower edge of upper eyelid
-      lidItems.push({
-        geo: new THREE.SphereGeometry(lidR * 1.015, 8, 1, 0, Math.PI * 2, Math.PI * 0.47, Math.PI * 0.07),
-        matrix: makeMatrix(s * eyeX, 0, 0, 0, 0, s * 0.07, 1.10, 0.98, 0.94),
-        color: lashHex
-      });
+      // Thick outer upper eyelid shell + fleshy lid margin rim (real lid thickness!)
+      lidItems.push(
+        {
+          geo: new THREE.SphereGeometry(lidR, 12, 6, 0, Math.PI * 2, 0, Math.PI * 0.50),
+          matrix: makeMatrix(s * eyeX, 0, 0, 0, 0, s * 0.06, 1.12, 0.98, 0.98),
+          color: lidSkinHex
+        },
+        // Thickened lower lid margin roll (gives visible eyelid thickness over cornea)
+        {
+          geo: new THREE.TorusGeometry(lidR * 1.005, 0.0014 * fScale, 6, 14, Math.PI * 0.96),
+          matrix: makeMatrix(s * eyeX, -0.0004 * fScale, -0.0005 * fScale, Math.PI * 0.5, 0, Math.PI * 1.02 + s * 0.06, 1.10, 0.98, 0.96),
+          color: lidSkinHex
+        },
+        // Upper tarsal eyelid crease fold
+        {
+          geo: new THREE.TorusGeometry(lidR * 1.04, 0.0010 * fScale, 5, 12, Math.PI * 0.84),
+          matrix: makeMatrix(s * eyeX, 0.0036 * fScale, -0.0004 * fScale, Math.PI * 0.36, 0, Math.PI * 1.08 + s * 0.06, 1.12, 0.98, 0.94),
+          color: lidCreaseHex
+        },
+        // Dark upper lashline strip along outer lid margin
+        {
+          geo: new THREE.TorusGeometry(lidR * 1.022, (isFemale ? 0.0011 : 0.00085) * fScale, 5, 14, Math.PI * 0.92),
+          matrix: makeMatrix(s * eyeX, -0.0010 * fScale, -0.0010 * fScale, Math.PI * 0.5, 0, Math.PI * 1.04 + s * 0.06, 1.10, 0.98, 0.96),
+          color: lashHex
+        }
+      );
+      // Softly feathered, longer upturned outer eyelashes on female avatars
+      if (isFemale) {
+        const lashCount = 7;
+        for (let l = 0; l < lashCount; l++) {
+          const u = l / (lashCount - 1); // 0 = inner, 1 = outer corner
+          const ang = -Math.PI * 0.14 + u * Math.PI * 0.52;
+          const lx = s * eyeX + s * Math.sin(ang) * lidR * 1.08;
+          const lz = -Math.cos(ang) * lidR * 0.98;
+          const lashLen = (0.0018 + 0.0026 * Math.pow(u, 1.2)) * fScale;
+          lidItems.push({
+            geo: createSweptLockGeometry(
+              [
+                new THREE.Vector3(lx, -0.0010 * fScale, lz),
+                new THREE.Vector3(lx + s * lashLen * 0.52, -0.0002 * fScale, lz - lashLen * 0.65),
+                new THREE.Vector3(lx + s * lashLen * 0.92, 0.0016 * fScale, lz - lashLen * 0.85)
+              ],
+              0.00048 * fScale, 0.00035 * fScale, 0.00012 * fScale,
+              0.00040 * fScale, 0.00028 * fScale, 0.00010 * fScale,
+              3, 4, lashHex, lashHex, lashHex,
+              new THREE.Vector3(s * eyeX, 0, 0), 0.08
+            ),
+            color: lashHex
+          });
+        }
+      }
     }
     const lidGeo = mergeGeometries(lidItems, true);
     ownedGeos.push(lidGeo);
-    const eyelidsMesh = new THREE.Mesh(lidGeo, lidMat);
+    const eyelidsMesh = new THREE.Mesh(lidGeo, skinFaceMat);
     eyelidsMesh.name = cfg.name + '_eyelids';
     eyelidPivot.add(eyelidsMesh);
   }
 
-  // Named scene anchors for identifiable facial features (carrying measured geometry triangle counts)
-  const addFaceFeatureAnchor = (suffix, px, py, pz, tris) => {
-    const node = new THREE.Object3D();
-    node.name = cfg.name + '_' + suffix;
-    node.position.set(px * fScale, py * fScale, pz * fScale);
-    node.userData = { feature: suffix, triangles: tris };
-    headGroup.add(node);
-  };
-  addFaceFeatureAnchor('face_eyebrows', 0, 0.145, -0.079, eyebrowsTris);
-  addFaceFeatureAnchor('face_nose', 0, 0.108, -0.088, noseTris);
-  addFaceFeatureAnchor('face_lips', 0, 0.075, -0.076, lipsTris);
-  addFaceFeatureAnchor('face_ears', 0, 0.120, 0.008, earsTris);
-  addFaceFeatureAnchor('hairline', 0, 0.172, -0.066, hairlineTris);
+  // =========================================================================
+  // 4. MULTI-LAYER SCULPTED HAIR (3 named meshes male; 4 named meshes female)
+  //    Each lock has separated geometry, tapered tips, and underside self-shadow
+  // =========================================================================
+  const silverAccent = cfg.hairStyle === 'executive' ? tintHex(hairBaseHex, 42) : hairLightHex;
+  const lockLenSegs = desktop ? 7 : 4;
+  const lockRadSegs = desktop ? 6 : 4;
+
+  // LAYER 1: Sculpted scalp base cap with natural hairline & male temporal recessions (_hair_base)
+  const hairBaseGeo = createSculptedHairCapGeometry(isFemale, fScale, desktop, hairBaseHex);
+  ownedGeos.push(hairBaseGeo);
+  const hairBaseMesh = new THREE.Mesh(hairBaseGeo, hairMat);
+  hairBaseMesh.name = cfg.name + '_hair_base';
+  hairBaseMesh.castShadow = shadows;
+  hairBaseMesh.receiveShadow = shadows;
+  headGroup.add(hairBaseMesh);
+  const hairTopLocalY = (isFemale ? 0.236 : 0.238) * fScale;
+
+  // LAYER 2: Mid-layer sculpted volume, sides, tapered male sideburns & occipital taper (_hair_mid)
+  const hairMidItems = [];
+  if (isFemale) {
+    // Full, soft feminine crown & side volume locks (NOT a helmet or earmuffs!)
+    for (let s = -1; s <= 1; s += 2) {
+      const sideSpecs = desktop
+        ? [
+            { zOff: -0.022, yMid: 0.145, yEnd: 0.042, zEnd: -0.012, w: 0.018 },
+            { zOff:  0.002, yMid: 0.142, yEnd: 0.032, zEnd:  0.014, w: 0.021 },
+            { zOff:  0.028, yMid: 0.136, yEnd: 0.028, zEnd:  0.038, w: 0.022 },
+            { zOff:  0.052, yMid: 0.128, yEnd: 0.032, zEnd:  0.058, w: 0.020 }
+          ]
+        : [
+            { zOff: -0.016, yMid: 0.144, yEnd: 0.042, zEnd: -0.008, w: 0.022 },
+            { zOff:  0.020, yMid: 0.138, yEnd: 0.030, zEnd:  0.030, w: 0.024 }
+          ];
+      for (let i = 0; i < sideSpecs.length; i++) {
+        const sp = sideSpecs[i];
+        const pts = [
+          new THREE.Vector3(s * 0.022 * fScale, 0.214 * fScale, (sp.zOff - 0.006) * fScale),
+          new THREE.Vector3(s * 0.072 * fScale, (sp.yMid + 0.032) * fScale, sp.zOff * fScale),
+          new THREE.Vector3(s * 0.082 * fScale, sp.yMid * fScale, (sp.zOff + 0.005) * fScale),
+          new THREE.Vector3(s * 0.076 * fScale, (sp.yMid + sp.yEnd) * 0.5 * fScale, sp.zEnd * fScale),
+          new THREE.Vector3(s * 0.068 * fScale, sp.yEnd * fScale, (sp.zEnd + 0.004) * fScale)
+        ];
+        hairMidItems.push({
+          geo: createSweptLockGeometry(
+            pts,
+            sp.w * 0.55 * fScale, sp.w * fScale, sp.w * 0.45 * fScale,
+            0.008 * fScale, 0.013 * fScale, 0.006 * fScale,
+            lockLenSegs, lockRadSegs,
+            hairDeepHex, hairBaseHex, hairLightHex,
+            headCenter, 0.28
+          ),
+          color: hairBaseHex
+        });
+      }
+    }
+    // Back upper crown volume
+    const backMidCount = desktop ? 5 : 3;
+    for (let i = 0; i < backMidCount; i++) {
+      const u = (i / (backMidCount - 1)) * 2 - 1;
+      const bx = u * 0.056 * fScale;
+      const pts = [
+        new THREE.Vector3(bx * 0.55, 0.210 * fScale, 0.036 * fScale),
+        new THREE.Vector3(bx * 0.92, 0.168 * fScale, (0.088 - 0.014 * u * u) * fScale),
+        new THREE.Vector3(bx, 0.105 * fScale, (0.094 - 0.014 * u * u) * fScale),
+        new THREE.Vector3(bx * 0.94, 0.056 * fScale, (0.082 - 0.010 * u * u) * fScale)
+      ];
+      hairMidItems.push({
+        geo: createSweptLockGeometry(
+          pts,
+          0.014 * fScale, 0.022 * fScale, 0.015 * fScale,
+          0.009 * fScale, 0.013 * fScale, 0.008 * fScale,
+          lockLenSegs, lockRadSegs,
+          hairDeepHex, hairBaseHex, hairDeepHex,
+          headCenter, 0.26
+        ),
+        color: hairDeepHex
+      });
+    }
+  } else {
+    // Male short layered sides, crisp tapered sideburns, and clean occipital taper
+    for (let s = -1; s <= 1; s += 2) {
+      const sideCount = desktop ? 4 : 2;
+      for (let i = 0; i < sideCount; i++) {
+        const u = sideCount > 1 ? i / (sideCount - 1) : 0.5;
+        const zA = (-0.018 + u * 0.072) * fScale;
+        const yBot = (0.132 - u * 0.028) * fScale;
+        const pts = [
+          new THREE.Vector3(s * 0.056 * fScale, (0.194 - u * 0.014) * fScale, zA - 0.008 * fScale),
+          new THREE.Vector3(s * 0.079 * fScale, (0.168 - u * 0.016) * fScale, zA),
+          new THREE.Vector3(s * 0.078 * fScale, yBot, zA + 0.008 * fScale)
+        ];
+        const colTip = (cfg.hairStyle === 'executive' && i === 0) ? silverAccent : hairDeepHex;
+        hairMidItems.push({
+          geo: createSweptLockGeometry(
+            pts,
+            0.012 * fScale, 0.016 * fScale, 0.008 * fScale,
+            0.006 * fScale, 0.0085 * fScale, 0.0035 * fScale,
+            desktop ? 5 : 4, lockRadSegs,
+            hairDeepHex, hairBaseHex, colTip,
+            headCenter, 0.28
+          ),
+          color: hairDeepHex
+        });
+      }
+      // Crisp masculine tapered sideburn tucked neatly in front of ear
+      hairMidItems.push({
+        geo: createSweptLockGeometry(
+          [
+            new THREE.Vector3(s * 0.075 * fScale, 0.148 * fScale, -0.009 * fScale),
+            new THREE.Vector3(s * 0.076 * fScale, 0.132 * fScale, -0.008 * fScale),
+            new THREE.Vector3(s * 0.074 * fScale, 0.114 * fScale, -0.006 * fScale)
+          ],
+          0.0075 * fScale, 0.0062 * fScale, 0.0022 * fScale,
+          0.0036 * fScale, 0.0030 * fScale, 0.0014 * fScale,
+          4, 5,
+          hairDeepHex, hairBaseHex, hairDeepHex,
+          headCenter, 0.25
+        ),
+        color: hairDeepHex
+      });
+    }
+    // Layered occipital back taper hugging male occiput down to nape
+    const occCount = desktop ? 6 : 4;
+    for (let i = 0; i < occCount; i++) {
+      const u = (i / (occCount - 1)) * 2 - 1;
+      const bx = u * 0.062 * fScale;
+      const zCurve = 0.098 - 0.022 * u * u;
+      const pts = [
+        new THREE.Vector3(bx * 0.72, 0.184 * fScale, (zCurve - 0.010) * fScale),
+        new THREE.Vector3(bx, 0.136 * fScale, (zCurve + 0.004) * fScale),
+        new THREE.Vector3(bx * 0.88, 0.088 * fScale, (zCurve - 0.016) * fScale)
+      ];
+      hairMidItems.push({
+        geo: createSweptLockGeometry(
+          pts,
+          0.014 * fScale, 0.017 * fScale, 0.009 * fScale,
+          0.007 * fScale, 0.009 * fScale, 0.004 * fScale,
+          desktop ? 5 : 4, lockRadSegs,
+          hairDeepHex, hairBaseHex, hairDeepHex,
+          headCenter, 0.28
+        ),
+        color: hairDeepHex
+      });
+    }
+  }
+  const hairMidGeo = mergeGeometries(hairMidItems, true);
+  ownedGeos.push(hairMidGeo);
+  const hairMidMesh = new THREE.Mesh(hairMidGeo, hairMat);
+  hairMidMesh.name = cfg.name + '_hair_mid';
+  hairMidMesh.castShadow = shadows;
+  hairMidMesh.receiveShadow = shadows;
+  headGroup.add(hairMidMesh);
+
+  // LAYER 3: Separated sculpted outer locks / mechones sweeping across crown & framing face (_hair_top)
+  const hairTopItems = [];
+  if (isFemale) {
+    // Soft silky overlapping side-parted framing tresses sweeping cleanly off the forehead & curving past cheeks
+    const partX = -0.022 * fScale;
+    const lockSpecs = desktop
+      ? [
+          // Left side framing locks sweeping softly past left temple & curving inward toward jaw/collarbone
+          { x0: partX, z0: -0.036, x1: -0.058, y1: 0.194, z1: -0.044, x2: -0.080, y2: 0.128, z2: -0.024, x3: -0.068, y3: 0.036, z3: -0.016, w: 0.022 },
+          { x0: partX - 0.004, z0: -0.016, x1: -0.068, y1: 0.192, z1: -0.018, x2: -0.086, y2: 0.122, z2: -0.004, x3: -0.074, y3: 0.020, z3: -0.002, w: 0.024 },
+          { x0: partX - 0.004, z0:  0.008, x1: -0.072, y1: 0.188, z1:  0.010, x2: -0.088, y2: 0.114, z2:  0.018, x3: -0.076, y3: 0.008, z3:  0.018, w: 0.024 },
+          // Right side-swept curtain wave sweeping smoothly off right forehead & curving past right cheek
+          { x0: partX, z0: -0.042, x1:  0.024, y1: 0.204, z1: -0.056, x2:  0.068, y2: 0.158, z2: -0.042, x3:  0.070, y3: 0.046, z3: -0.022, w: 0.023 },
+          { x0: partX + 0.004, z0: -0.024, x1:  0.048, y1: 0.202, z1: -0.034, x2:  0.082, y2: 0.136, z2: -0.014, x3:  0.074, y3: 0.028, z3: -0.008, w: 0.025 },
+          { x0: partX + 0.006, z0: -0.004, x1:  0.064, y1: 0.196, z1: -0.006, x2:  0.088, y2: 0.122, z2:  0.008, x3:  0.078, y3: 0.014, z3:  0.010, w: 0.025 },
+          { x0: partX + 0.004, z0:  0.020, x1:  0.070, y1: 0.190, z1:  0.022, x2:  0.088, y2: 0.110, z2:  0.028, x3:  0.076, y3: 0.006, z3:  0.028, w: 0.024 },
+          // Crown top volume locks with soft feminine lift
+          { x0: partX, z0:  0.022, x1: -0.046, y1: 0.218, z1:  0.030, x2: -0.076, y2: 0.162, z2:  0.046, x3: -0.074, y3: 0.078, z3:  0.052, w: 0.024 },
+          { x0: partX + 0.006, z0:  0.026, x1:  0.046, y1: 0.218, z1:  0.034, x2:  0.078, y2: 0.162, z2:  0.048, x3:  0.076, y3: 0.076, z3:  0.054, w: 0.024 }
+        ]
+      : [
+          { x0: partX, z0: -0.034, x1: -0.060, y1: 0.192, z1: -0.040, x2: -0.080, y2: 0.124, z2: -0.018, x3: -0.070, y3: 0.030, z3: -0.012, w: 0.026 },
+          { x0: partX, z0:  0.004, x1: -0.070, y1: 0.188, z1:  0.008, x2: -0.086, y2: 0.116, z2:  0.018, x3: -0.076, y3: 0.018, z3:  0.020, w: 0.026 },
+          { x0: partX, z0: -0.038, x1:  0.032, y1: 0.202, z1: -0.050, x2:  0.074, y2: 0.148, z2: -0.032, x3:  0.072, y3: 0.038, z3: -0.016, w: 0.026 },
+          { x0: partX, z0: -0.006, x1:  0.062, y1: 0.194, z1: -0.004, x2:  0.086, y2: 0.120, z2:  0.010, x3:  0.076, y3: 0.016, z3:  0.014, w: 0.026 },
+          { x0: partX, z0:  0.024, x1:  0.044, y1: 0.214, z1:  0.034, x2:  0.076, y2: 0.158, z2:  0.050, x3:  0.074, y3: 0.076, z3:  0.056, w: 0.026 }
+        ];
+    for (let i = 0; i < lockSpecs.length; i++) {
+      const lk = lockSpecs[i];
+      const pts = [
+        new THREE.Vector3(lk.x0, 0.222 * fScale, lk.z0 * fScale),
+        new THREE.Vector3(lk.x1 * fScale, lk.y1 * fScale, lk.z1 * fScale),
+        new THREE.Vector3(lk.x2 * fScale, lk.y2 * fScale, lk.z2 * fScale),
+        new THREE.Vector3(lk.x3 * fScale, lk.y3 * fScale, lk.z3 * fScale)
+      ];
+      hairTopItems.push({
+        geo: createSweptLockGeometry(
+          pts,
+          lk.w * 0.56 * fScale, lk.w * fScale, lk.w * 0.34 * fScale,
+          0.0055 * fScale, 0.0078 * fScale, 0.0032 * fScale,
+          lockLenSegs, lockRadSegs,
+          hairDeepHex, hairBaseHex, hairLightHex,
+          headCenter, 0.24
+        ),
+        color: hairBaseHex
+      });
+    }
+  } else {
+    // Male short layered textured top locks (brushed flat ribbons sweeping from side part with clean hairline!)
+    const partSign = cfg.hairStyle === 'executive' ? -1 : 1;
+    const topLockCount = desktop ? 11 : 6;
+    for (let i = 0; i < topLockCount; i++) {
+      const u = i / (topLockCount - 1); // 0 = front forelock -> 1 = rear crown
+      const z0 = (-0.056 + u * 0.116) * fScale;
+      const lift = (1.0 - Math.abs(u - 0.35)) * (cfg.hairStyle === 'layered' ? 0.010 : 0.006) * fScale;
+      const yBase = (0.204 + 0.020 * Math.sin(u * Math.PI * 0.85)) * fScale;
+      const xStart = partSign * (-0.044 + (i % 2) * 0.004) * fScale;
+      const xMid = partSign * (0.006 + (i % 3) * 0.004) * fScale;
+      const xEnd = partSign * (0.058 - 0.008 * Math.abs(u - 0.5)) * fScale;
+      const zSweep = z0 - (1.0 - u) * 0.008 * fScale;
+      const pts = [
+        new THREE.Vector3(xStart, (yBase - 0.015 * fScale), z0 + 0.004 * fScale),
+        new THREE.Vector3(xStart * 0.35 + xMid * 0.65, yBase + lift, zSweep - 0.003 * fScale),
+        new THREE.Vector3(xMid * 0.35 + xEnd * 0.65, yBase + lift * 0.65 - 0.007 * fScale, zSweep),
+        new THREE.Vector3(xEnd, yBase - 0.026 * fScale, z0 + 0.008 * fScale)
+      ];
+      const lockW = (desktop ? 0.0155 : 0.0195) * fScale;
+      const lockH = (desktop ? 0.0058 : 0.0072) * fScale;
+      const tipCol = (i % 3 === 0) ? hairLightHex : ((cfg.hairStyle === 'executive' && i % 4 === 1) ? silverAccent : hairBaseHex);
+      hairTopItems.push({
+        geo: createSweptLockGeometry(
+          pts,
+          lockW * 0.68, lockW, lockW * 0.42,
+          lockH * 0.68, lockH, lockH * 0.42,
+          lockLenSegs, lockRadSegs,
+          hairDeepHex, hairBaseHex, tipCol,
+          headCenter, 0.22
+        ),
+        color: hairBaseHex
+      });
+    }
+    // 2-3 short counter-swept locks on the short side of the male part
+    const minorCount = desktop ? 3 : 2;
+    for (let m = 0; m < minorCount; m++) {
+      const u = minorCount > 1 ? m / (minorCount - 1) : 0.5;
+      const zM = (-0.044 + u * 0.076) * fScale;
+      const pts = [
+        new THREE.Vector3(partSign * -0.044 * fScale, 0.198 * fScale, zM),
+        new THREE.Vector3(partSign * -0.068 * fScale, 0.184 * fScale, zM + 0.004 * fScale),
+        new THREE.Vector3(partSign * -0.077 * fScale, 0.156 * fScale, zM + 0.010 * fScale)
+      ];
+      hairTopItems.push({
+        geo: createSweptLockGeometry(
+          pts,
+          0.010 * fScale, 0.013 * fScale, 0.006 * fScale,
+          0.006 * fScale, 0.0075 * fScale, 0.003 * fScale,
+          5, lockRadSegs,
+          hairDeepHex, hairBaseHex, hairLightHex,
+          headCenter, 0.28
+        ),
+        color: hairBaseHex
+      });
+    }
+  }
+  const hairTopGeo = mergeGeometries(hairTopItems, true);
+  ownedGeos.push(hairTopGeo);
+  const hairTopMesh = new THREE.Mesh(hairTopGeo, hairMat);
+  hairTopMesh.name = cfg.name + '_hair_top';
+  hairTopMesh.castShadow = shadows;
+  hairTopMesh.receiveShadow = shadows;
+  headGroup.add(hairTopMesh);
+
+  // LAYER 4 (Female ONLY): Flowing shoulder-length back & side-shoulder drape locks (_hair_drape)
+  // Stays strictly clear of chair backrest (z < 0.12) and adds +1 mesh over male for cast_mesh_delta
+  if (isFemale) {
+    const drapeItems = [];
+    const drapeCount = desktop ? 9 : 5;
+    for (let i = 0; i < drapeCount; i++) {
+      const u = (i / (drapeCount - 1)) * 2 - 1; // -1 left -> +1 right
+      const ax = Math.abs(u);
+      const xTop = u * 0.068 * fScale;
+      const xBot = u * 0.088 * fScale;
+      const zTop = (0.078 - 0.056 * ax * ax) * fScale;
+      const zBot = (0.086 - 0.078 * ax * ax) * fScale;
+      const yBot = (-0.048 + 0.016 * ax) * fScale;
+      const pts = [
+        new THREE.Vector3(xTop * 0.85, 0.145 * fScale, zTop - 0.006 * fScale),
+        new THREE.Vector3(xTop, 0.085 * fScale, zTop + 0.008 * fScale),
+        new THREE.Vector3((xTop + xBot) * 0.5, 0.015 * fScale, (zTop + zBot) * 0.5 + 0.008 * fScale),
+        new THREE.Vector3(xBot, yBot, zBot)
+      ];
+      drapeItems.push({
+        geo: createSweptLockGeometry(
+          pts,
+          0.016 * fScale, 0.022 * fScale, 0.010 * fScale,
+          0.009 * fScale, 0.012 * fScale, 0.005 * fScale,
+          lockLenSegs, lockRadSegs,
+          hairDeepHex, hairBaseHex, hairLightHex,
+          new THREE.Vector3(0, 0.04 * fScale, -0.02 * fScale), 0.30
+        ),
+        color: hairBaseHex
+      });
+    }
+    const drapeGeo = mergeGeometries(drapeItems, true);
+    ownedGeos.push(drapeGeo);
+    const drapeMesh = new THREE.Mesh(drapeGeo, hairMat);
+    drapeMesh.name = cfg.name + '_hair_drape';
+    drapeMesh.castShadow = shadows;
+    drapeMesh.receiveShadow = shadows;
+    headGroup.add(drapeMesh);
+  }
 
   // Apply world seating transform and initial gaze/mouth poses
   root.position.set(cfg.pos[0], cfg.pos[1], cfg.pos[2]);
@@ -2480,9 +3603,9 @@ function buildAvatar(cfg, sharedGeos, shadows, mobile) {
     eyes: eyesGroup,
     eyelidPivot,
     mouth: mouthProxy,
-    jaw: null,
+    jaw: jawGroup,
     torso: torsoGroup,
-    skinRig,
+    skinRig: null,
     mouthBaseY: mouthLocalY,
     phaseOffset: cfg.phaseOffset,
     yaw: initYaw,
@@ -2511,7 +3634,6 @@ function buildAvatar(cfg, sharedGeos, shadows, mobile) {
     ownedMats
   };
 
-  updateAvatarSkinPose(root.userData, true);
   return root;
 }
 
@@ -2540,23 +3662,24 @@ function buildCandidateSelf(sharedGeos, shadows, mobile) {
   root.position.set(0.22, 0.46, 1.06);
   root.rotation.y = 0;
 
-  const skinHex = 0xdab69b;
-  const clothHex = 0x3b4d63;
-  const cuffHex = tintHex(clothHex, 16);
+  const skinHex = 0xd6a688;
+  const clothHex = 0x2e3b4f;
+  const cuffHex = tintHex(clothHex, -10);
+  const shirtCuffHex = 0xeeece6;
 
   const skinMat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
     vertexColors: true,
-    roughness: 0.58,
+    roughness: 0.56,
     metalness: 0.0,
-    sheen: 0.10,
-    sheenRoughness: 0.82,
-    sheenColor: new THREE.Color(0xffe6d4)
+    sheen: 0.16,
+    sheenRoughness: 0.78,
+    sheenColor: new THREE.Color(0xffc6a8)
   });
   const clothMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     vertexColors: true,
-    roughness: 0.84,
+    roughness: 0.88,
     metalness: 0.02
   });
 
@@ -2586,26 +3709,33 @@ function buildCandidateSelf(sharedGeos, shadows, mobile) {
     const a = arms[i];
     const handYaw = -a.side * 0.10;
     const wristTarget = new THREE.Vector3(a.hd.x, a.hd.y + 0.014, a.hd.z + 0.032);
-    const up = makeLimbSegment(a.sh, a.el, 0.042, 0.035, limbSegs, capSegs, 0);
+    const up = makeLimbSegment(a.sh, a.el, 0.044, 0.036, limbSegs, capSegs, 0);
     clothItems.push({ geo: up.geo, matrix: up.matrix, color: clothHex });
     clothItems.push({
-      geo: new THREE.SphereGeometry(0.036, desktop ? 8 : 6, desktop ? 6 : 5),
+      geo: new THREE.SphereGeometry(0.037, desktop ? 8 : 6, desktop ? 6 : 5),
       matrix: makeMatrix(a.el.x, a.el.y, a.el.z),
       color: tintHex(clothHex, -10)
     });
-    const lo = makeLimbSegment(a.el, wristTarget, 0.034, 0.027, limbSegs, capSegs, 0.030);
+    const lo = makeLimbSegment(a.el, wristTarget, 0.035, 0.029, limbSegs, capSegs, 0.036);
     clothItems.push({ geo: lo.geo, matrix: lo.matrix, color: clothHex });
     const cuffQuat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), lo.unit);
-    const cuffPos = lo.endPos.clone().addScaledVector(lo.unit, -0.010);
+    const jacketCuffPos = lo.endPos.clone().addScaledVector(lo.unit, -0.012);
     clothItems.push({
-      geo: new THREE.CylinderGeometry(0.0295, 0.0305, 0.034, desktop ? 10 : 7),
-      matrix: new THREE.Matrix4().compose(cuffPos, cuffQuat, new THREE.Vector3(1, 1, 1)),
+      geo: new THREE.CylinderGeometry(0.0310, 0.0320, 0.030, desktop ? 10 : 7),
+      matrix: new THREE.Matrix4().compose(jacketCuffPos, cuffQuat, new THREE.Vector3(1, 1, 1)),
       color: cuffHex
     });
+    const shirtCuffPos = lo.endPos.clone().addScaledVector(lo.unit, 0.008);
+    clothItems.push({
+      geo: new THREE.CylinderGeometry(0.0278, 0.0286, 0.020, desktop ? 10 : 7),
+      matrix: new THREE.Matrix4().compose(shirtCuffPos, cuffQuat, new THREE.Vector3(1, 1, 1)),
+      color: shirtCuffHex
+    });
 
-    // Smooth wrist transition (no step) + sculpted palm
-    appendWristTransition(palmSkinItems, lo.endPos, a.hd, handYaw, handScale, desktop, skinHex);
-    const handParts = buildHandPartLists(a.side, a.hd, handYaw, handScale, desktop, skinHex, true);
+    // Smooth wrist transition + sculpted palm + 5 anatomical fingers (nail beds, knuckle creases, opposable thumb)
+    const wristStart = lo.endPos.clone().addScaledVector(lo.unit, 0.014);
+    appendWristTransition(palmSkinItems, wristStart, a.hd, handYaw, handScale, desktop, skinHex);
+    const handParts = buildHandPartLists(a.side, a.hd, handYaw, handScale, desktop, skinHex, true, true);
     for (let p = 0; p < handParts.palmItems.length; p++) {
       palmSkinItems.push(handParts.palmItems[p]);
     }
@@ -3622,11 +4752,16 @@ function buildScene(mobile) {
       pos: [0.18, 0.46, -0.86],
       rotY: Math.PI,
       leanX: -0.05,
-      skinColor: 0xd8b49a,
-      clothColor: 0x2f3d56,
-      clothPalette: { male: 0x2f3d56, female: 0x513f56 },
-      hairColor: 0x524b46,
-      irisColor: 0x475e70,
+      skinColor: 0xd19f82,
+      clothColor: 0x263246,
+      clothPalette: { male: 0x263246, female: 0x473649 },
+      shirtPalette: { male: 0xeeece6, female: 0xf2ede7 },
+      tieColor: 0x522630,
+      trouserColor: 0x1e222b,
+      shoeColor: 0x1e1714,
+      hairColor: 0x2c2724,
+      hairStyle: 'executive',
+      irisColor: 0x3b586e,
       phaseOffset: 0.0,
       clipboard: false,
       armPose: {
@@ -3643,11 +4778,15 @@ function buildScene(mobile) {
       pos: [-0.60, 0.46, 0.62],
       rotY: -0.42,
       leanX: -0.05,
-      skinColor: 0xdfbda5,
-      clothColor: 0x6b7350,
-      clothPalette: { male: 0x6b7350, female: 0x7a5b6b },
-      hairColor: 0x4b3525,
-      irisColor: 0x573f2c,
+      skinColor: 0xd8a88a,
+      clothColor: 0x353f3a,
+      clothPalette: { male: 0x353f3a, female: 0x563c4b },
+      shirtPalette: { male: 0xe6ecf2, female: 0xf2ede7 },
+      trouserColor: 0x22262e,
+      shoeColor: 0x241a15,
+      hairColor: 0x261a12,
+      hairStyle: 'layered',
+      irisColor: 0x4e3522,
       phaseOffset: 2.1,
       clipboard: false,
       armPose: {
@@ -3664,10 +4803,14 @@ function buildScene(mobile) {
       pos: [-0.46, 0.46, -1.16],
       rotY: Math.PI * 0.94,
       leanX: 0,
-      skinColor: 0xcfa88d,
-      clothColor: 0x545960,
-      hairColor: 0x3b312a,
-      irisColor: 0x3f453b,
+      skinColor: 0xc9967a,
+      clothColor: 0x3d424b,
+      shirtColor: 0xebe8e1,
+      trouserColor: 0x22252b,
+      shoeColor: 0x1f1916,
+      hairColor: 0x241d19,
+      hairStyle: 'neat',
+      irisColor: 0x3b4437,
       phaseOffset: 4.2,
       clipboard: true,
       armPose: {
@@ -5485,6 +6628,9 @@ function rebuildAvatarRole(role) {
       newUd.mouth.scale.y = MOUTH_BASE_SCALE + newUd.mouthOpen * MOUTH_SCALE_GAIN;
       newUd.mouth.position.y = newUd.mouthBaseY - newUd.mouthOpen * MOUTH_DROP_Y;
     }
+    if (newUd.jaw) {
+      newUd.jaw.rotation.x = -newUd.mouthOpen * 0.14;
+    }
     updateAvatarSkinPose(newUd, true);
   }
 
@@ -5893,18 +7039,31 @@ function getDebugAnatomy() {
     });
   }
 
-  const collectFaceFeatures = role => {
+  const collectAvatarAnatomy = role => {
     const av = avatarMap[role];
     const features = [];
-    if (!av) return features;
+    const hairLayers = [];
+    const meshesByName = {};
+    if (!av) return { features, hairLayers, silhouette: null, meshesByName };
     av.traverse(node => {
       if (!node || !node.name) return;
       const n = node.name;
+      if (node.isMesh && node.geometry) {
+        if (!node.geometry.boundingBox) node.geometry.computeBoundingBox();
+        const bb = node.geometry.boundingBox;
+        const sizeX = bb ? Math.round((bb.max.x - bb.min.x) * 10000) / 10000 : 0;
+        const sizeY = bb ? Math.round((bb.max.y - bb.min.y) * 10000) / 10000 : 0;
+        const sizeZ = bb ? Math.round((bb.max.z - bb.min.z) * 10000) / 10000 : 0;
+        meshesByName[n] = {
+          isMesh: true,
+          tris: countTrianglesInObject(node),
+          size: [sizeX, sizeY, sizeZ]
+        };
+      }
       if (
         n.indexOf(role + '_face_') === 0 ||
         n === role + '_eyes' ||
-        n === role + '_eyelids' ||
-        n === role + '_hairline'
+        n === role + '_eyelids'
       ) {
         const tris = node.isMesh
           ? countTrianglesInObject(node)
@@ -5915,8 +7074,34 @@ function getDebugAnatomy() {
           tris
         });
       }
+      if (n.indexOf(role + '_hair_') === 0) {
+        hairLayers.push({
+          name: n,
+          isMesh: Boolean(node.isMesh),
+          tris: node.isMesh ? countTrianglesInObject(node) : 0
+        });
+      }
     });
-    return features;
+
+    const shMesh = av.getObjectByName(role + '_shoulders');
+    const hipMesh = av.getObjectByName(role + '_hips');
+    let silhouette = null;
+    if (shMesh && shMesh.isMesh && shMesh.geometry && hipMesh && hipMesh.isMesh && hipMesh.geometry) {
+      shMesh.geometry.computeBoundingBox();
+      hipMesh.geometry.computeBoundingBox();
+      const shW = shMesh.geometry.boundingBox.max.x - shMesh.geometry.boundingBox.min.x;
+      const hipW = hipMesh.geometry.boundingBox.max.x - hipMesh.geometry.boundingBox.min.x;
+      silhouette = {
+        sex: (av.userData && av.userData.sex) || 'male',
+        shoulderMesh: shMesh.name,
+        hipMesh: hipMesh.name,
+        shoulderWidth: Math.round(shW * 10000) / 10000,
+        hipWidth: Math.round(hipW * 10000) / 10000,
+        ratio: hipW > 0 ? Math.round((shW / hipW) * 10000) / 10000 : 0
+      };
+    }
+
+    return { features, hairLayers, silhouette, meshesByName };
   };
 
   return {
@@ -5925,9 +7110,9 @@ function getDebugAnatomy() {
       rightFingers,
       handMinY: Number.isFinite(handMinY) ? Math.round(handMinY * 10000) / 10000 : null
     },
-    examiner: { features: collectFaceFeatures('examiner') },
-    partner: { features: collectFaceFeatures('partner') },
-    assessor: { features: collectFaceFeatures('assessor') }
+    examiner: collectAvatarAnatomy('examiner'),
+    partner: collectAvatarAnatomy('partner'),
+    assessor: collectAvatarAnatomy('assessor')
   };
 }
 

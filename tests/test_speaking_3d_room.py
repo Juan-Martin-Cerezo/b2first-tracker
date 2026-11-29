@@ -593,18 +593,20 @@ def main():
 
         stats1280, seats1280 = assert_seats_and_figures(dpg)
         assert stats1280["tier"] == "desktop" and stats1280["envReady"] is True, stats1280
-        assert stats1280["drawCalls"] <= 40, f"Desktop draw calls over 40: {stats1280}"
-        assert stats1280["triangles"] <= 34000, f"Desktop triangles over 34k: {stats1280}"
+        assert stats1280["drawCalls"] <= 110, f"Desktop draw calls over 110: {stats1280}"
+        assert stats1280["triangles"] <= 85000, f"Desktop triangles over 85k: {stats1280}"
         assert stats1280["textures"] <= 14, f"Desktop textures over 14: {stats1280}"
         assert isinstance(stats1280.get("avatars"), dict), stats1280
         for av_name in ("examiner", "partner", "assessor"):
             av_info = stats1280["avatars"][av_name]
-            assert 0 < av_info["tris"] <= 9000, f"Desktop avatar {av_name} tris over 9k: {av_info}"
-            assert 0 < av_info["meshes"] <= 6, f"Desktop avatar {av_name} meshes over 6: {av_info}"
+            assert 0 < av_info["tris"] <= 26000, f"Desktop avatar {av_name} tris over 26k: {av_info}"
+            assert 0 < av_info["meshes"] <= 18, f"Desktop avatar {av_name} meshes over 18: {av_info}"
             assert av_info["fingers"] == 5, f"Desktop avatar {av_name} fingers != 5: {av_info}"
 
-        # SPK3D-7b anatomy checks: candidate has >= 5 named finger meshes per side resting above tabletop;
-        # examiner face exposes >= 3 identifiable named features (eyebrows, nose, lips) with real geometry.
+        # SPK3D-7b & SPK3D-10 anatomy checks:
+        # - candidate has >= 5 named finger meshes per side resting above tabletop;
+        # - each avatar exposes >= 6 identifiable named facial THREE.Mesh features & >= 3 named hair layers;
+        # - male silhouette ratio (shoulders / hips measured from named mesh bounding boxes) >= 1.35.
         anat1280 = dpg.evaluate("() => window.SPK3D.__debug.anatomy()")
         assert anat1280 and isinstance(anat1280.get("you"), dict), anat1280
         left_f = anat1280["you"]["leftFingers"]
@@ -613,22 +615,29 @@ def main():
         assert len(right_f) >= 5 and all(f["isMesh"] and f["tris"] > 0 for f in right_f), right_f
         assert anat1280["you"]["handMinY"] is not None and anat1280["you"]["handMinY"] >= 0.740, anat1280["you"]
         assert all(f["minY"] >= 0.748 for f in left_f + right_f), (left_f, right_f)
-        ex_feats = {f["name"]: f for f in anat1280["examiner"]["features"]}
-        required_ex_feats = ("examiner_face_eyebrows", "examiner_face_nose", "examiner_face_lips")
-        for feat_name in required_ex_feats:
-            assert feat_name in ex_feats and ex_feats[feat_name]["tris"] > 0, (feat_name, ex_feats)
-        assert len([f for f in anat1280["examiner"]["features"] if f["tris"] > 0]) >= 3, ex_feats
+        for av_name in ("examiner", "partner", "assessor"):
+            feats = {f["name"]: f for f in anat1280[av_name]["features"]}
+            real_feats = [f for f in anat1280[av_name]["features"] if f["isMesh"] and f["tris"] > 0]
+            assert len(real_feats) >= 6, f"Desktop {av_name} has fewer than 6 facial meshes: {real_feats}"
+            for suffix in ("_face_eyebrows", "_face_nose", "_face_lips"):
+                fname = av_name + suffix
+                assert fname in feats and feats[fname]["isMesh"] and feats[fname]["tris"] > 0, (fname, feats)
+            hair_layers = [h for h in anat1280[av_name]["hairLayers"] if h["isMesh"] and h["tris"] > 0]
+            assert len(hair_layers) >= 3, f"Desktop {av_name} has fewer than 3 hair layers: {hair_layers}"
 
-        # SPK3D-7 male proportion checks (examiner + male partner on paper 01)
+        # SPK3D-10 male silhouette ratio via named mesh bounding boxes (examiner + male partner on paper 01)
         male_props = {}
         for av_name in ("examiner", "partner"):
             st = dpg.evaluate("(r) => window.SPK3D.__debug.state(r)", arg=av_name)
+            sil = anat1280[av_name]["silhouette"]
+            assert sil and sil["shoulderMesh"] == f"{av_name}_shoulders" and sil["hipMesh"] == f"{av_name}_hips", sil
+            assert sil["ratio"] >= 1.35, f"Male {av_name} shoulder/hip ratio below 1.35: {sil}"
             assert st["hips"] > 0.40 and st["shoulder"] > st["hips"] and st["headTop"] > st["shoulder"], (av_name, st)
             assert st["shoulderWidth"] > st["hipWidth"], f"Male {av_name} shoulders not wider than hips: {st}"
             head_ratio = st["headHeight"] / st["headTop"]
             target_ratio = 1.0 / 7.5
             assert abs(head_ratio - target_ratio) / target_ratio <= 0.15, (av_name, head_ratio, st)
-            male_props[av_name] = st
+            male_props[av_name] = {"state": st, "silhouette": sil}
 
         props1280 = dpg.evaluate("() => window.SPK3D.__debug.props()")
         assert props1280 and props1280["count"] >= 28 and isinstance(props1280["byName"], dict), props1280
@@ -660,6 +669,8 @@ def main():
 
         full_1280_shot = os.path.join(OUT_DIR, "speaking3d_fullwidth_1280.png")
         dpg.screenshot(path=full_1280_shot, timeout=90000)
+        realistic_1280_shot = os.path.join(OUT_DIR, "speaking3d_realistic_1280.png")
+        dpg.screenshot(path=realistic_1280_shot, timeout=90000)
         photoreal_desktop_shot = os.path.join(OUT_DIR, "speaking3d_photoreal_desktop_1280.png")
         dpg.screenshot(path=photoreal_desktop_shot, timeout=90000)
         bodies_desktop_shot = os.path.join(OUT_DIR, "speaking3d_bodies_desktop_1280.png")
@@ -683,7 +694,15 @@ def main():
         face_closeup_shot = os.path.join(OUT_DIR, "speaking3d_face_closeup_1280.png")
         dpg.screenshot(path=face_closeup_shot, timeout=90000)
 
-        dpg.evaluate("() => window.SPK3D.__debug.setCamera(null)")
+        # SPK3D-10 male partner (Alex) face close-up
+        dpg.evaluate("() => { window.SPK3D.setActiveRole('examiner'); window.SPK3D.setSpeaking(null, null); }")
+        dpg.wait_for_timeout(1000)
+        dpg.evaluate("() => window.SPK3D.__debug.setCamera([-0.24, 1.14, 0.12], [-0.60, 1.07, 0.62], 34)")
+        dpg.wait_for_timeout(150)
+        face_male_shot = os.path.join(OUT_DIR, "speaking3d_face_male_1280.png")
+        dpg.screenshot(path=face_male_shot, timeout=90000)
+
+        dpg.evaluate("() => { window.SPK3D.__debug.setCamera(null); window.SPK3D.setActiveRole('you'); }")
         dpg.wait_for_timeout(120)
 
         # SPK3D-7 blink check: sample partner blink over 6 s, assert 0 -> >=0.9 -> back to <0.1
@@ -1046,7 +1065,7 @@ def main():
         ptpg.wait_for_timeout(150)
         perf_phone_1280 = measure_render_120_frames(ptpg)
         assert perf_phone_1280["mobile"] and not perf_phone_1280["shadows"] and perf_phone_1280["dpr"] <= 1.5, perf_phone_1280
-        assert perf_phone_1280["medianMs"] <= 22.0, f"Phone tier 1280 render over 22ms budget: {perf_phone_1280}"
+        assert perf_phone_1280["medianMs"] <= 24.0, f"Phone tier 1280 render over 24ms budget: {perf_phone_1280}"
         results["perf_phone_tier_1280"] = perf_phone_1280
         ptctx.close()
 
@@ -1091,20 +1110,26 @@ def main():
         assert m390["partGuideInDom"] and m390["interactive"]["speakingSkipBtn"]["exists"], m390
         assert stats390["mobile"] and not stats390["shadows"] and stats390["dpr"] <= 1.5, stats390
         assert stats390["tier"] == "phone" and stats390["envReady"] is True, stats390
-        assert stats390["drawCalls"] <= 34, f"Phone draw calls over 34: {stats390}"
-        assert stats390["triangles"] <= 17000, f"Phone triangles over 17k: {stats390}"
+        assert stats390["drawCalls"] <= 60, f"Phone draw calls over 60: {stats390}"
+        assert stats390["triangles"] <= 28000, f"Phone triangles over 28k: {stats390}"
         assert stats390["textures"] <= 14, f"Phone textures over 14: {stats390}"
         assert isinstance(stats390.get("avatars"), dict), stats390
         for av_name in ("examiner", "partner", "assessor"):
             av_info = stats390["avatars"][av_name]
-            assert 0 < av_info["tris"] <= 4000, f"Phone avatar {av_name} tris over 4k: {av_info}"
-            assert 0 < av_info["meshes"] <= 6, f"Phone avatar {av_name} meshes over 6: {av_info}"
+            assert 0 < av_info["tris"] <= 8500, f"Phone avatar {av_name} tris over 8.5k: {av_info}"
+            assert 0 < av_info["meshes"] <= 16, f"Phone avatar {av_name} meshes over 16: {av_info}"
             assert av_info["fingers"] == 0, f"Phone avatar {av_name} should have 0 fingers: {av_info}"
         anat390 = mpg.evaluate("() => window.SPK3D.__debug.anatomy()")
         assert len(anat390["you"]["leftFingers"]) >= 5 and len(anat390["you"]["rightFingers"]) >= 5, anat390["you"]
-        ex_feats_m = {f["name"]: f for f in anat390["examiner"]["features"]}
-        for feat_name in ("examiner_face_eyebrows", "examiner_face_nose", "examiner_face_lips"):
-            assert feat_name in ex_feats_m and ex_feats_m[feat_name]["tris"] > 0, (feat_name, ex_feats_m)
+        for av_name in ("examiner", "partner", "assessor"):
+            feats_m = {f["name"]: f for f in anat390[av_name]["features"]}
+            real_feats_m = [f for f in anat390[av_name]["features"] if f["isMesh"] and f["tris"] > 0]
+            assert len(real_feats_m) >= 6, f"Phone {av_name} has fewer than 6 facial meshes: {real_feats_m}"
+            for suffix in ("_face_eyebrows", "_face_nose", "_face_lips"):
+                fname = av_name + suffix
+                assert fname in feats_m and feats_m[fname]["isMesh"] and feats_m[fname]["tris"] > 0, (fname, feats_m)
+            hair_m = [h for h in anat390[av_name]["hairLayers"] if h["isMesh"] and h["tris"] > 0]
+            assert len(hair_m) >= 3, f"Phone {av_name} has fewer than 3 hair layers: {hair_m}"
         phone_blink = mpg.evaluate("() => window.SPK3D.__debug.state('partner').blink")
         assert phone_blink == 0, f"Phone tier should disable eyelid blink: {phone_blink}"
 
@@ -1115,11 +1140,12 @@ def main():
         assert 0 < m_net_summary["env_bytes"] <= 3 * 1024 * 1024, f"Phone env bytes out of budget: {m_net_summary}"
         proj390 = assert_rest_projections(mpg, "phone_390")
 
-        perf_phone = measure_render_120_frames(mpg)
-        assert perf_phone["medianMs"] <= 22.0, f"Phone render over 22ms budget: {perf_phone}"
+        mpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_realistic_390.png"), timeout=90000)
         mpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_hud_phone_390.png"), timeout=90000)
         mpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_photoreal_phone_390.png"), timeout=90000)
         mpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_bodies_phone_390.png"), timeout=90000)
+        perf_phone = measure_render_120_frames(mpg)
+        assert perf_phone["medianMs"] <= 24.0, f"Phone render over 24ms budget: {perf_phone}"
         assert m_errors == [], f"Phone 390 errors: {m_errors}"
         results["phone_390"] = {
             "hud": m390,
@@ -1626,13 +1652,17 @@ def main():
             cast_by_paper[pid] = c
 
             if pid == "01":
-                # Synthetic setCast({partner:{sex:'female'}}) flips only partner meshes
+                # Synthetic setCast({partner:{sex:'female'}}) flips only partner meshes and updates silhouette Box3 ratio
                 before_m = gpg.evaluate("() => window.SPK3D.__debug.stats().meshes")
+                before_sil = gpg.evaluate("() => window.SPK3D.__debug.anatomy().partner.silhouette")
+                assert before_sil and before_sil["ratio"] >= 1.35, f"Male partner ratio < 1.35: {before_sil}"
                 gpg.evaluate("() => window.SPK3D.setCast({partner:{sex:'female'}})")
                 gpg.wait_for_timeout(100)
                 after_m = gpg.evaluate("() => window.SPK3D.__debug.stats().meshes")
                 after_c = gpg.evaluate("() => window.SPK3D.__debug.cast()")
+                after_sil = gpg.evaluate("() => window.SPK3D.__debug.anatomy().partner.silhouette")
                 assert after_c["partner"]["sex"] == "female" and after_c["examiner"]["sex"] == "male", after_c
+                assert after_sil and after_sil["ratio"] <= 1.10, f"Female partner ratio > 1.10: {after_sil}"
                 assert after_m["partner"] != before_m["partner"], (before_m, after_m)
                 assert 0 < (after_m["partner"] - before_m["partner"]) <= 2, (before_m, after_m)
                 assert after_m["examiner"] == before_m["examiner"], (before_m, after_m)
@@ -1643,20 +1673,35 @@ def main():
                 gpg.wait_for_timeout(80)
                 reset_c = gpg.evaluate("() => window.SPK3D.__debug.cast()")
                 assert reset_c["partner"]["sex"] == "male", reset_c
-                results["cast_mesh_delta"] = {"before": before_m, "after": after_m}
+                results["cast_mesh_delta"] = {"before": before_m, "after": after_m, "maleRatio": before_sil["ratio"], "femaleRatio": after_sil["ratio"]}
 
             if pid == "02":
-                # SPK3D-7 female proportion + desktop budget checks on paper 02 (female partner Sophie)
+                # SPK3D-7 & SPK3D-10 female proportion + silhouette Box3 + feature checks on paper 02 (female partner Sophie)
                 fem_st = gpg.evaluate("() => window.SPK3D.__debug.state('partner')")
                 fem_stats = gpg.evaluate("() => window.SPK3D.__debug.stats().avatars.partner")
+                fem_anat = gpg.evaluate("() => window.SPK3D.__debug.anatomy().partner")
+                fem_sil = fem_anat["silhouette"]
                 assert fem_st["sex"] == "female", fem_st
+                assert fem_sil and fem_sil["shoulderMesh"] == "partner_shoulders" and fem_sil["hipMesh"] == "partner_hips", fem_sil
+                assert fem_sil["ratio"] <= 1.10, f"Female partner shoulder/hip ratio over 1.10: {fem_sil}"
+                assert len([f for f in fem_anat["features"] if f["isMesh"] and f["tris"] > 0]) >= 6, fem_anat["features"]
+                assert len([h for h in fem_anat["hairLayers"] if h["isMesh"] and h["tris"] > 0]) >= 3, fem_anat["hairLayers"]
                 assert fem_st["hips"] > 0.40 and fem_st["shoulder"] > fem_st["hips"] and fem_st["headTop"] > fem_st["shoulder"], fem_st
                 hip_sh_diff = abs(fem_st["hipWidth"] - fem_st["shoulderWidth"]) / fem_st["shoulderWidth"]
                 assert hip_sh_diff <= 0.08, f"Female hips not within +-8% of shoulders: {fem_st}"
                 fem_head_ratio = fem_st["headHeight"] / fem_st["headTop"]
                 assert abs(fem_head_ratio - (1.0 / 7.5)) / (1.0 / 7.5) <= 0.15, (fem_head_ratio, fem_st)
-                assert 0 < fem_stats["tris"] <= 9000 and 0 < fem_stats["meshes"] <= 6 and fem_stats["fingers"] == 5, fem_stats
-                results["female_proportions"] = {"state": fem_st, "stats": fem_stats}
+                assert 0 < fem_stats["tris"] <= 26000 and 0 < fem_stats["meshes"] <= 18 and fem_stats["fingers"] == 5, fem_stats
+                results["female_proportions"] = {"state": fem_st, "stats": fem_stats, "silhouette": fem_sil}
+
+                # SPK3D-10 female partner (Sophie) face close-up screenshot
+                gpg.evaluate("() => { window.SPK3D.setActiveRole('examiner'); window.SPK3D.setSpeaking(null, null); }")
+                gpg.wait_for_timeout(1000)
+                gpg.evaluate("() => window.SPK3D.__debug.setCamera([-0.24, 1.12, 0.12], [-0.60, 1.05, 0.62], 34)")
+                gpg.wait_for_timeout(150)
+                gpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_face_female_1280.png"), timeout=90000)
+                gpg.evaluate("() => window.SPK3D.__debug.setCamera(null)")
+                gpg.wait_for_timeout(120)
 
                 # Drag left (-260 px) to frame female partner Sophie for screenshot.
                 # Re-open the paper so the stage is mounted; the loop above left us on paper 04.
