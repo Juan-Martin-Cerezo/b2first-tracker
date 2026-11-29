@@ -39,7 +39,11 @@ const CAM_NEAR = 0.045;
 const ENV_TIMEOUT_MS = 8000;
 const ENV_BASE_PATH = '/assets/speaking3d/env/';
 const AVATAR_BASE_PATH = '/assets/speaking3d/avatars/';
-const GLB_SEAT_OFFSET_Y = -0.92;
+// The GLB origin sits at the seated body's feet (its geometry spans y 0..1.26), and the
+// avatar root is the torso pivot at seat height 0.46. So the offset must cancel exactly
+// that height; -0.92 sank the body half a metre and pushed the partner, 60 cm from the
+// camera, into the foreground as a giant.
+const GLB_SEAT_OFFSET_Y = -0.46;
 const GLB_NECK_SHARE = 0.35;
 const GLB_HEAD_SHARE = 0.65;
 const GLB_JAW_OPEN_RAD = 0.22;
@@ -2716,6 +2720,33 @@ function attachGlbToAvatar(role, gltf, url, mobile) {
   const headBone = gltf.scene.getObjectByName('DEF-spine.006') || null;
   const jawBone = gltf.scene.getObjectByName('DEF-jaw') || null;
 
+  // The Blender seat pose leaves the lowest skinned vertex ~0.49 m above the model origin
+  // (the calves fold up), so the avatar would hover at desk height and read as a giant
+  // standing behind the table. Measure the real skinned floor and drop the model onto it.
+  try {
+    let minY = Infinity;
+    const tmpVec = new THREE.Vector3();
+    gltf.scene.traverse(node => {
+      if (!node.isSkinnedMesh || !node.geometry || !node.skeleton) return;
+      node.skeleton.update();
+      node.updateWorldMatrix(true, false);
+      const pos = node.geometry.attributes.position;
+      const step = Math.max(1, Math.floor(pos.count / 400));
+      for (let i = 0; i < pos.count; i += step) {
+        tmpVec.fromBufferAttribute(pos, i);
+        node.applyBoneTransform(i, tmpVec);
+        tmpVec.applyMatrix4(node.matrixWorld);
+        if (tmpVec.y < minY) minY = tmpVec.y;
+      }
+    });
+    if (isFinite(minY) && Math.abs(minY) > 0.02) {
+      gltf.scene.position.y -= minY;
+      gltf.scene.updateMatrixWorld(true);
+    }
+  } catch (e) {
+    // Measurement is best-effort: a failure must not stop the avatar from mounting.
+  }
+
   // Rigify deform-only exports leave face bones directly under `rig`; reparent them
   // onto `DEF-spine.006` (and chin/lower lip onto `DEF-jaw`) preserving world transforms
   // so head turns move the whole face cleanly without tearing.
@@ -3710,7 +3741,7 @@ function buildExamRoom(s, mobile, shadows) {
 
   // 14. Four detailed chairs (legs, cross bar, seat cushion, backrest pad, back uprights)
   const seatsCfg = [
-    { name: 'chair_partner', x: -0.60, z: 0.62, rotY: -0.42 },
+    { name: 'chair_partner', x: -0.86, z: 0.34, rotY: -0.66 },
     { name: 'chair_you', x: 0.22, z: 1.06, rotY: 0.0 },
     { name: 'chair_examiner', x: 0.18, z: -0.86, rotY: Math.PI },
     { name: 'chair_assessor', x: -0.46, z: -1.16, rotY: Math.PI * 0.94 }
@@ -4046,8 +4077,8 @@ function buildScene(mobile) {
     },
     {
       name: 'partner',
-      pos: [-0.60, 0.46, 0.62],
-      rotY: -0.42,
+      pos: [-0.86, 0.46, 0.34],
+      rotY: -0.66,
       leanX: -0.05,
       skinColor: 0xdfbda5,
       clothColor: 0x6b7350,
