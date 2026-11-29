@@ -1,5 +1,4 @@
 import * as THREE from '../vendor/three/three.module.min.js';
-import { GLTFLoader } from '../vendor/three/GLTFLoader.js';
 
 const VALID_ROLES = new Set(['examiner', 'partner', 'you', null]);
 const VALID_SEXES = new Set(['male', 'female']);
@@ -38,26 +37,6 @@ const FOV_MOBILE = 70;
 const CAM_NEAR = 0.045;
 const ENV_TIMEOUT_MS = 8000;
 const ENV_BASE_PATH = '/assets/speaking3d/env/';
-const AVATAR_BASE_PATH = '/assets/speaking3d/avatars/';
-// The GLB origin sits at the seated body's feet (its geometry spans y 0..1.26), and the
-// avatar root is the torso pivot at seat height 0.46. So the offset must cancel exactly
-// that height; -0.92 sank the body half a metre and pushed the partner, 60 cm from the
-// camera, into the foreground as a giant.
-const GLB_SEAT_OFFSET_Y = -0.46;
-const GLB_NECK_SHARE = 0.35;
-const GLB_HEAD_SHARE = 0.65;
-const GLB_JAW_OPEN_RAD = 0.22;
-const GLB_FACE_BONE_RE = /^DEF-(forehead|temple|brow|lid|ear|tongue|chin|jaw|cheek|nose|lip)/;
-const GLB_JAW_CHILD_RE = /^DEF-(chin|lip\.?B)/;
-const GLB_LID_TOP_RE = /^DEF-lid\.?T/;
-const GLB_CANONICAL_BONE_NAMES = [
-  ['DEF-spine006', 'DEF-spine.006'],
-  ['DEF-spine005', 'DEF-spine.005'],
-  ['DEF-upper_armL', 'DEF-upper_arm.L'],
-  ['DEF-upper_armR', 'DEF-upper_arm.R'],
-  ['DEF-forearmL', 'DEF-forearm.L'],
-  ['DEF-forearmR', 'DEF-forearm.R']
-];
 
 // Base yaw offset (positive Three.js Y rotation = left toward partner, matching -0.18 look yaw)
 // paired with camera z=1.24 so partner (-0.60, 0.46, 0.62) sits cleanly at x in [0.10, 0.22]
@@ -133,8 +112,6 @@ const _vLocal = new THREE.Vector3();
 const _vCamDir = new THREE.Vector3();
 const _vProj = new THREE.Vector3();
 const _qInvTorso = new THREE.Quaternion();
-const _qGlbBone = new THREE.Quaternion();
-const _eGlbBone = new THREE.Euler(0, 0, 0, 'YXZ');
 const _mHead = new THREE.Matrix4();
 const _frustum = new THREE.Frustum();
 const _projScreen = new THREE.Matrix4();
@@ -273,16 +250,6 @@ let avatarMap = { examiner: null, partner: null, assessor: null, you: null };
 let allFigures = [];
 let sceneSharedGeos = null;
 let sceneAvatarConfigs = null;
-
-// GLB scanned avatar loader state
-let gltfLoader = null;
-const glbBufferCache = new Map();
-let avatarGlbLoadSeq = 0;
-const glbRoleSeq = { examiner: 0, partner: 0 };
-const glbRoleStatus = {
-  examiner: { state: 'idle', url: '', error: null },
-  partner: { state: 'idle', url: '', error: null }
-};
 
 function normalizeSex(value) {
   const s = typeof value === 'string' ? value.trim().toLowerCase() : '';
@@ -2550,25 +2517,10 @@ function buildAvatar(cfg, sharedGeos, shadows, mobile) {
 
 function disposeAvatar(avatarRoot) {
   if (!avatarRoot || !avatarRoot.userData) return;
-  const ud = avatarRoot.userData;
-  if (ud.glbRig && ud.glbRig.mixer) {
-    try {
-      ud.glbRig.mixer.stopAllAction();
-      if (ud.glbRig.scene) ud.glbRig.mixer.uncacheRoot(ud.glbRig.scene);
-    } catch (e) {}
-  }
-  if (ud.glbRig && Array.isArray(ud.glbRig.meshes)) {
-    for (let i = 0; i < ud.glbRig.meshes.length; i++) {
-      const m = ud.glbRig.meshes[i];
-      if (m && m.skeleton && typeof m.skeleton.dispose === 'function') {
-        try { m.skeleton.dispose(); } catch (e) {}
-      }
-    }
-  }
-  const geos = ud.ownedGeos || [];
-  const mats = ud.ownedMats || [];
-  if (ud.skeleton && typeof ud.skeleton.dispose === 'function') {
-    try { ud.skeleton.dispose(); } catch (e) {}
+  const geos = avatarRoot.userData.ownedGeos || [];
+  const mats = avatarRoot.userData.ownedMats || [];
+  if (avatarRoot.userData.skeleton && typeof avatarRoot.userData.skeleton.dispose === 'function') {
+    try { avatarRoot.userData.skeleton.dispose(); } catch (e) {}
   }
   for (let i = 0; i < geos.length; i++) {
     try { geos[i].dispose(); } catch (e) {}
@@ -2576,395 +2528,6 @@ function disposeAvatar(avatarRoot) {
   for (let i = 0; i < mats.length; i++) {
     try { mats[i].dispose(); } catch (e) {}
   }
-}
-
-function disposeObjectResources(obj) {
-  if (!obj) return;
-  const geos = new Set();
-  const mats = new Set();
-  obj.traverse(node => {
-    if (node.geometry) geos.add(node.geometry);
-    if (node.skeleton && typeof node.skeleton.dispose === 'function') {
-      try { node.skeleton.dispose(); } catch (e) {}
-    }
-    if (node.material) {
-      if (Array.isArray(node.material)) {
-        for (let i = 0; i < node.material.length; i++) mats.add(node.material[i]);
-      } else {
-        mats.add(node.material);
-      }
-    }
-  });
-  geos.forEach(g => {
-    try { g.dispose(); } catch (e) {}
-  });
-  mats.forEach(m => {
-    try {
-      if (m.map && typeof m.map.dispose === 'function') m.map.dispose();
-      if (m.roughnessMap && typeof m.roughnessMap.dispose === 'function') m.roughnessMap.dispose();
-      if (m.normalMap && typeof m.normalMap.dispose === 'function') m.normalMap.dispose();
-      m.dispose();
-    } catch (e) {}
-  });
-}
-
-function fetchGlbArrayBuffer(url) {
-  let cached = glbBufferCache.get(url);
-  if (cached) return cached;
-  cached = fetch(url, { credentials: 'same-origin' }).then(resp => {
-    if (!resp.ok) {
-      throw new Error('HTTP ' + resp.status);
-    }
-    return resp.arrayBuffer();
-  }).catch(err => {
-    if (glbBufferCache.get(url) === cached) {
-      glbBufferCache.delete(url);
-    }
-    throw err;
-  });
-  glbBufferCache.set(url, cached);
-  return cached;
-}
-
-function applyGlbAvatarPose(ud) {
-  const rig = ud && ud.glbRig;
-  if (!rig) return;
-  if (rig.neckBone && rig.neckRestQuat) {
-    _eGlbBone.set(-ud.pitch * GLB_NECK_SHARE, ud.yaw * GLB_NECK_SHARE, -ud.roll * GLB_NECK_SHARE, 'YXZ');
-    _qGlbBone.setFromEuler(_eGlbBone);
-    rig.neckBone.quaternion.copy(rig.neckRestQuat).multiply(_qGlbBone);
-  }
-  if (rig.headBone && rig.headRestQuat) {
-    _eGlbBone.set(-ud.pitch * GLB_HEAD_SHARE, ud.yaw * GLB_HEAD_SHARE, -ud.roll * GLB_HEAD_SHARE, 'YXZ');
-    _qGlbBone.setFromEuler(_eGlbBone);
-    rig.headBone.quaternion.copy(rig.headRestQuat).multiply(_qGlbBone);
-  }
-  if (rig.jawBone && rig.jawRestQuat) {
-    _eGlbBone.set(ud.mouthOpen * GLB_JAW_OPEN_RAD, 0, 0, 'XYZ');
-    _qGlbBone.setFromEuler(_eGlbBone);
-    rig.jawBone.quaternion.copy(rig.jawRestQuat).multiply(_qGlbBone);
-  }
-  if (rig.lidBones && rig.lidBones.length > 0) {
-    const drop = (ud.blink || 0) * 0.008;
-    for (let i = 0; i < rig.lidBones.length; i++) {
-      const entry = rig.lidBones[i];
-      entry.bone.position.y = entry.restY - drop;
-    }
-  }
-}
-
-function attachGlbToAvatar(role, gltf, url, mobile) {
-  if (role !== 'examiner' && role !== 'partner') {
-    disposeObjectResources(gltf && gltf.scene);
-    return false;
-  }
-  const avatarRoot = avatarMap[role];
-  if (!avatarRoot || !avatarRoot.userData || !avatarRoot.userData.torso) {
-    disposeObjectResources(gltf.scene);
-    return false;
-  }
-
-  // Keep GEO-body* and CLOTH-* meshes; strip stray widget meshes (e.g. Rigify's Icosphere)
-  const strayMeshes = [];
-  const keptMeshes = [];
-  let bodyMesh = null;
-  gltf.scene.traverse(node => {
-    if (!node || !node.isMesh) return;
-    const nm = typeof node.name === 'string' ? node.name : '';
-    if (nm.indexOf('GEO-body') === 0) {
-      if (!bodyMesh) {
-        bodyMesh = node;
-        keptMeshes.push(node);
-      } else {
-        strayMeshes.push(node);
-      }
-    } else if (nm.indexOf('CLOTH-') === 0) {
-      keptMeshes.push(node);
-    } else {
-      strayMeshes.push(node);
-    }
-  });
-  for (let i = 0; i < strayMeshes.length; i++) {
-    const m = strayMeshes[i];
-    if (m.parent) m.parent.remove(m);
-    disposeObjectResources(m);
-  }
-  if (!bodyMesh) {
-    disposeObjectResources(gltf.scene);
-    return false;
-  }
-
-  // Play the single-frame seated animation at t=0 and pause it so the avatar loads seated (1.26 m)
-  let mixer = null;
-  let action = null;
-  if (Array.isArray(gltf.animations) && gltf.animations.length > 0) {
-    mixer = new THREE.AnimationMixer(gltf.scene);
-    action = mixer.clipAction(gltf.animations[0]);
-    action.reset();
-    action.play();
-    action.time = 0;
-    action.paused = true;
-    mixer.update(0);
-  }
-  gltf.scene.updateMatrixWorld(true);
-
-  // Restore canonical Rigify bone names (GLTFLoader strips dots via PropertyBinding.sanitizeNodeName)
-  // after mixer.update(0) has applied the seated pose.
-  for (let i = 0; i < GLB_CANONICAL_BONE_NAMES.length; i++) {
-    const pair = GLB_CANONICAL_BONE_NAMES[i];
-    const b = gltf.scene.getObjectByName(pair[0]);
-    if (b && b.isBone) b.name = pair[1];
-  }
-
-  const neckBone = gltf.scene.getObjectByName('DEF-spine.005') || null;
-  const headBone = gltf.scene.getObjectByName('DEF-spine.006') || null;
-  const jawBone = gltf.scene.getObjectByName('DEF-jaw') || null;
-
-  // The Blender seat pose leaves the lowest skinned vertex ~0.49 m above the model origin
-  // (the calves fold up), so the avatar would hover at desk height and read as a giant
-  // standing behind the table. Measure the real skinned floor and drop the model onto it.
-  try {
-    let minY = Infinity;
-    const tmpVec = new THREE.Vector3();
-    gltf.scene.traverse(node => {
-      if (!node.isSkinnedMesh || !node.geometry || !node.skeleton) return;
-      node.skeleton.update();
-      node.updateWorldMatrix(true, false);
-      const pos = node.geometry.attributes.position;
-      const step = Math.max(1, Math.floor(pos.count / 400));
-      for (let i = 0; i < pos.count; i += step) {
-        tmpVec.fromBufferAttribute(pos, i);
-        node.applyBoneTransform(i, tmpVec);
-        tmpVec.applyMatrix4(node.matrixWorld);
-        if (tmpVec.y < minY) minY = tmpVec.y;
-      }
-    });
-    if (isFinite(minY) && Math.abs(minY) > 0.02) {
-      gltf.scene.position.y -= minY;
-      gltf.scene.updateMatrixWorld(true);
-    }
-  } catch (e) {
-    // Measurement is best-effort: a failure must not stop the avatar from mounting.
-  }
-
-  // Rigify deform-only exports leave face bones directly under `rig`; reparent them
-  // onto `DEF-spine.006` (and chin/lower lip onto `DEF-jaw`) preserving world transforms
-  // so head turns move the whole face cleanly without tearing.
-  if (headBone) {
-    const faceBones = [];
-    gltf.scene.traverse(node => {
-      if (!node || !node.isBone || node === headBone || node === neckBone) return;
-      if (node.parent && node.parent !== headBone && node.parent !== jawBone && GLB_FACE_BONE_RE.test(node.name || '')) {
-        faceBones.push(node);
-      }
-    });
-    for (let i = 0; i < faceBones.length; i++) {
-      headBone.attach(faceBones[i]);
-    }
-    gltf.scene.updateMatrixWorld(true);
-    if (jawBone) {
-      const jawChildren = [];
-      for (let i = 0; i < faceBones.length; i++) {
-        const b = faceBones[i];
-        if (b !== jawBone && GLB_JAW_CHILD_RE.test(b.name || '')) {
-          jawChildren.push(b);
-        }
-      }
-      for (let i = 0; i < jawChildren.length; i++) {
-        jawBone.attach(jawChildren[i]);
-      }
-      gltf.scene.updateMatrixWorld(true);
-    }
-  }
-
-  const neckRestQuat = neckBone ? neckBone.quaternion.clone() : null;
-  const headRestQuat = headBone ? headBone.quaternion.clone() : null;
-  const jawRestQuat = jawBone ? jawBone.quaternion.clone() : null;
-  const lidBones = [];
-  if (!mobile && headBone) {
-    headBone.traverse(node => {
-      if (node && node.isBone && GLB_LID_TOP_RE.test(node.name || '')) {
-        lidBones.push({ bone: node, restY: node.position.y });
-      }
-    });
-  }
-
-  const shadows = !mobile;
-  for (let k = 0; k < keptMeshes.length; k++) {
-    const km = keptMeshes[k];
-    const isCloth = typeof km.name === 'string' && km.name.indexOf('CLOTH-') === 0;
-    km.castShadow = shadows;
-    km.receiveShadow = shadows;
-    const mats = Array.isArray(km.material) ? km.material : (km.material ? [km.material] : []);
-    for (let i = 0; i < mats.length; i++) {
-      const m = mats[i];
-      if (m && (m.isMeshStandardMaterial || m.isMeshPhysicalMaterial)) {
-        m.envMapIntensity = mobile ? 0.45 : 0.55;
-        m.side = isCloth ? THREE.DoubleSide : THREE.FrontSide;
-        m.needsUpdate = true;
-      }
-    }
-  }
-
-  gltf.scene.scale.set(1, 1, 1);
-  gltf.scene.updateMatrixWorld(true);
-  for (let k = 0; k < keptMeshes.length; k++) {
-    const km = keptMeshes[k];
-    if (km.skeleton) km.skeleton.update();
-    km.computeBoundingBox();
-    km.computeBoundingSphere();
-  }
-  const seatedHeight = bodyMesh.boundingBox
-    ? Math.round((bodyMesh.boundingBox.max.y - bodyMesh.boundingBox.min.y) * 10000) / 10000
-    : 0;
-
-  const glbRoot = new THREE.Group();
-  glbRoot.name = role + '_glb_root';
-  glbRoot.scale.set(1, 1, 1);
-  glbRoot.rotation.y = Math.PI;
-  glbRoot.position.set(0, GLB_SEAT_OFFSET_Y, 0);
-  glbRoot.add(gltf.scene);
-
-  const ud = avatarRoot.userData;
-  const prevMeshes = [];
-  avatarRoot.traverse(node => {
-    if (node && node.isMesh) prevMeshes.push(node);
-  });
-  for (let i = 0; i < prevMeshes.length; i++) {
-    const m = prevMeshes[i];
-    if (m.parent) m.parent.remove(m);
-  }
-  if (ud.eyelidPivot && ud.eyelidPivot.parent) {
-    ud.eyelidPivot.parent.remove(ud.eyelidPivot);
-  }
-  if (ud.eyes && ud.eyes.parent) {
-    ud.eyes.parent.remove(ud.eyes);
-  }
-  disposeAvatar(avatarRoot);
-
-  const ownedGeos = [];
-  const ownedMats = [];
-  const seenGeos = new Set();
-  const seenMats = new Set();
-  gltf.scene.traverse(node => {
-    if (node.geometry && !seenGeos.has(node.geometry)) {
-      seenGeos.add(node.geometry);
-      ownedGeos.push(node.geometry);
-    }
-    if (node.material) {
-      const arr = Array.isArray(node.material) ? node.material : [node.material];
-      for (let i = 0; i < arr.length; i++) {
-        if (arr[i] && !seenMats.has(arr[i])) {
-          seenMats.add(arr[i]);
-          ownedMats.push(arr[i]);
-        }
-      }
-    }
-  });
-
-  // Keep GLB seated upright at 1.0 scale so thighs rest on the seat and feet touch the floor
-  avatarRoot.scale.set(1, 1, 1);
-  ud.torso.rotation.x = 0;
-  ud.torso.add(glbRoot);
-  ud.skinRig = null;
-  ud.eyes = null;
-  ud.eyelidPivot = null;
-  ud.jaw = jawBone;
-  ud.skeleton = bodyMesh.skeleton || null;
-  ud.ownedGeos = ownedGeos;
-  ud.ownedMats = ownedMats;
-  ud.glbRig = {
-    root: glbRoot,
-    scene: gltf.scene,
-    mesh: bodyMesh,
-    meshes: keptMeshes,
-    mixer,
-    action,
-    neckBone,
-    headBone,
-    jawBone,
-    neckRestQuat,
-    headRestQuat,
-    jawRestQuat,
-    lidBones,
-    url,
-    seatedHeight
-  };
-
-  applyGlbAvatarPose(ud);
-  scene.updateMatrixWorld(true);
-  for (let k = 0; k < keptMeshes.length; k++) {
-    const km = keptMeshes[k];
-    if (km.skeleton) {
-      km.skeleton.update();
-      km.computeBoundingBox();
-      km.computeBoundingSphere();
-    }
-  }
-  castShadowDirty = true;
-  if (mounted && !lightboxOpen) {
-    renderOnce(0);
-    syncLoop();
-  }
-  return true;
-}
-
-function loadAvatarGlbForRole(role, sex, mobile) {
-  if (role !== 'examiner' && role !== 'partner') return;
-  if (!mounted || !scene) return;
-  const normSex = normalizeSex(sex);
-  const tier = mobile ? 'phone' : 'desktop';
-  const url = AVATAR_BASE_PATH + normSex + '_' + tier + '.glb';
-  const mountSeq = avatarGlbLoadSeq;
-  const myRoleSeq = ++glbRoleSeq[role];
-  glbRoleStatus[role] = { state: 'loading', url, error: null };
-
-  if (!gltfLoader) {
-    gltfLoader = new GLTFLoader();
-  }
-
-  fetchGlbArrayBuffer(url)
-    .then(buf => new Promise((resolve, reject) => {
-      try {
-        gltfLoader.parse(buf.slice(0), AVATAR_BASE_PATH, resolve, reject);
-      } catch (e) {
-        reject(e);
-      }
-    }))
-    .then(gltf => {
-      if (
-        !mounted ||
-        !scene ||
-        mountSeq !== avatarGlbLoadSeq ||
-        myRoleSeq !== glbRoleSeq[role] ||
-        !avatarMap[role] ||
-        (avatarMap[role].userData && avatarMap[role].userData.sex !== normSex)
-      ) {
-        disposeObjectResources(gltf && gltf.scene);
-        return;
-      }
-      const ok = attachGlbToAvatar(role, gltf, url, mobile);
-      if (ok) {
-        glbRoleStatus[role] = { state: 'ready', url, error: null };
-      } else {
-        glbRoleStatus[role] = { state: 'failed', url, error: 'missing_geo_body' };
-      }
-    })
-    .catch(err => {
-      if (mountSeq === avatarGlbLoadSeq && myRoleSeq === glbRoleSeq[role]) {
-        glbRoleStatus[role] = {
-          state: 'failed',
-          url,
-          error: String((err && err.message) || err || 'load_failed')
-        };
-      }
-    });
-}
-
-function startAvatarGlbLoads(mobile) {
-  if (!mounted || !scene) return;
-  loadAvatarGlbForRole('examiner', castState.examiner.sex, mobile);
-  loadAvatarGlbForRole('partner', castState.partner.sex, mobile);
 }
 
 function buildCandidateSelf(sharedGeos, shadows, mobile) {
@@ -3741,7 +3304,7 @@ function buildExamRoom(s, mobile, shadows) {
 
   // 14. Four detailed chairs (legs, cross bar, seat cushion, backrest pad, back uprights)
   const seatsCfg = [
-    { name: 'chair_partner', x: -0.86, z: 0.34, rotY: -0.66 },
+    { name: 'chair_partner', x: -0.60, z: 0.62, rotY: -0.42 },
     { name: 'chair_you', x: 0.22, z: 1.06, rotY: 0.0 },
     { name: 'chair_examiner', x: 0.18, z: -0.86, rotY: Math.PI },
     { name: 'chair_assessor', x: -0.46, z: -1.16, rotY: Math.PI * 0.94 }
@@ -4077,8 +3640,8 @@ function buildScene(mobile) {
     },
     {
       name: 'partner',
-      pos: [-0.86, 0.46, 0.34],
-      rotY: -0.66,
+      pos: [-0.60, 0.46, 0.62],
+      rotY: -0.42,
       leanX: -0.05,
       skinColor: 0xdfbda5,
       clothColor: 0x6b7350,
@@ -5085,7 +4648,7 @@ function updateAvatars(dt, elapsedSec) {
       }
       ud.mouth.scale.y = MOUTH_BASE_SCALE + ud.mouthOpen * MOUTH_SCALE_GAIN;
       ud.mouth.position.y = ud.mouthBaseY - ud.mouthOpen * MOUTH_DROP_Y;
-      if (ud.jaw && !ud.glbRig) {
+      if (ud.jaw) {
         ud.jaw.rotation.x = -ud.mouthOpen * 0.14;
       }
       if (ud.mouthOpen > 0.001 || targetOpen > 0) {
@@ -5094,12 +4657,12 @@ function updateAvatars(dt, elapsedSec) {
     }
 
     // 4. Blink animation (desktop only, disabled on phone and in reduced motion)
-    if (ud.blinkEnabled && (ud.eyelidPivot || ud.glbRig)) {
+    if (ud.blinkEnabled && ud.eyelidPivot) {
       if (calm) {
         ud.blink = 0;
         ud.blinkPhase = 'open';
         ud.blinkElapsed = 0;
-        if (ud.eyelidPivot) ud.eyelidPivot.rotation.x = EYELID_OPEN_X;
+        ud.eyelidPivot.rotation.x = EYELID_OPEN_X;
       } else {
         if (dt > 0 && ud.blinkLastSeq !== renderFrameSeq) {
           ud.blinkLastSeq = renderFrameSeq;
@@ -5136,17 +4699,12 @@ function updateAvatars(dt, elapsedSec) {
           const u = clamp(ud.blinkElapsed / BLINK_HALF_S, 0, 1);
           ud.blink = 1 - Math.pow(u, 3);
         }
-        if (ud.eyelidPivot) {
-          ud.eyelidPivot.rotation.x = EYELID_OPEN_X + (EYELID_CLOSED_X - EYELID_OPEN_X) * ud.blink;
-        }
+        ud.eyelidPivot.rotation.x = EYELID_OPEN_X + (EYELID_CLOSED_X - EYELID_OPEN_X) * ud.blink;
       }
     }
 
-    // 5. Sync merged skin mesh head/mouth vertices (procedural) or GLB skeleton bones
+    // 5. Sync merged skin mesh head/mouth vertices to current head rotation & mouth opening
     updateAvatarSkinPose(ud, false);
-    if (ud.glbRig) {
-      applyGlbAvatarPose(ud);
-    }
   }
 
   return settled;
@@ -5491,12 +5049,6 @@ function unmount() {
   closeLightbox(false);
   unbindLightboxEvents();
   disposeEnvAssets();
-  avatarGlbLoadSeq++;
-  glbRoleSeq.examiner = 0;
-  glbRoleSeq.partner = 0;
-  glbRoleStatus.examiner = { state: 'idle', url: '', error: null };
-  glbRoleStatus.partner = { state: 'idle', url: '', error: null };
-  glbBufferCache.clear();
   if (typeof document !== 'undefined') {
     const examView = document.getElementById('speakingViewExam');
     if (examView) examView.classList.remove('has-thumbs');
@@ -5751,14 +5303,12 @@ function mount(containerEl) {
   // Sync any pre-existing table materials if set prior to mount
   syncTableMaterialsFromState();
 
-  // Render first untextured frame synchronously (< 400 ms), then stream CC0 PBR, HDRI & GLB avatars after paint
+  // Render first untextured frame synchronously (< 400 ms), then stream CC0 PBR & HDRI after paint
   renderOnce(0);
   syncLoop();
   const mountSeq = envLoadSeq;
-  const glbMountSeq = ++avatarGlbLoadSeq;
   setTimeout(() => {
     if (mounted && envLoadSeq === mountSeq) startEnvLoad(mobile);
-    if (mounted && avatarGlbLoadSeq === glbMountSeq) startAvatarGlbLoads(mobile);
   }, 0);
   return true;
 }
@@ -5948,7 +5498,6 @@ function rebuildAvatarRole(role) {
   const figIdx = allFigures.indexOf(oldGrp);
   if (figIdx >= 0) allFigures[figIdx] = newGrp;
   scene.updateMatrixWorld(true);
-  loadAvatarGlbForRole(role, nextSex, lastMobile);
   return true;
 }
 
@@ -6399,97 +5948,6 @@ function setDebugCamera(pos, target, fov) {
   return getDebugCamera();
 }
 
-function getDebugGlb() {
-  if (!mounted || !scene) return null;
-  scene.updateMatrixWorld(true);
-  const roles = {};
-  ['examiner', 'partner'].forEach(role => {
-    const av = avatarMap[role];
-    const ud = av && av.userData ? av.userData : null;
-    const rig = ud && ud.glbRig ? ud.glbRig : null;
-    const st = glbRoleStatus[role] || { state: 'idle', url: '', error: null };
-    let height = null;
-    if (rig && rig.mesh) {
-      if (rig.mesh.skeleton) rig.mesh.skeleton.update();
-      rig.mesh.computeBoundingBox();
-      if (rig.mesh.boundingBox) {
-        height = Math.round((rig.mesh.boundingBox.max.y - rig.mesh.boundingBox.min.y) * 10000) / 10000;
-      }
-    }
-    const materials = [];
-    if (av) {
-      av.traverse(node => {
-        if (!node || !node.isMesh || !node.material) return;
-        const arr = Array.isArray(node.material) ? node.material : [node.material];
-        for (let i = 0; i < arr.length; i++) {
-          const m = arr[i];
-          if (!m) continue;
-          materials.push({
-            mesh: node.name || '',
-            name: m.name || '',
-            color: m.color ? ('#' + m.color.getHexString()) : null
-          });
-        }
-      });
-    }
-    roles[role] = {
-      state: st.state,
-      url: st.url,
-      error: st.error,
-      mode: rig ? 'glb' : 'procedural',
-      meshName: rig && rig.mesh ? rig.mesh.name : null,
-      height,
-      scale: av ? [av.scale.x, av.scale.y, av.scale.z] : null,
-      materials,
-      bones: {
-        head: Boolean(rig && rig.headBone),
-        neck: Boolean(rig && rig.neckBone),
-        jaw: Boolean(rig && rig.jawBone)
-      },
-      headBoneRotation: rig && rig.headBone ? {
-        x: Math.round(rig.headBone.rotation.x * 10000) / 10000,
-        y: Math.round(rig.headBone.rotation.y * 10000) / 10000,
-        z: Math.round(rig.headBone.rotation.z * 10000) / 10000
-      } : null,
-      jawBoneRotation: rig && rig.jawBone ? {
-        x: Math.round(rig.jawBone.rotation.x * 10000) / 10000,
-        y: Math.round(rig.jawBone.rotation.y * 10000) / 10000,
-        z: Math.round(rig.jawBone.rotation.z * 10000) / 10000
-      } : null
-    };
-  });
-  const geoBodyObjects = [];
-  const icospheres = [];
-  const youBodyMeshes = [];
-  scene.traverse(obj => {
-    if (!obj || !obj.name) return;
-    if (obj.name.indexOf('GEO-body') === 0) geoBodyObjects.push(obj.name);
-    if (obj.name === 'Icosphere') icospheres.push(obj.name);
-  });
-  if (avatarMap.you) {
-    avatarMap.you.traverse(obj => {
-      if (!obj || !obj.isMesh) return;
-      const nm = obj.name || '';
-      if (nm.indexOf('GEO-body') === 0 || nm.indexOf('CLOTH-') === 0 || nm.indexOf('torso') >= 0 || nm.indexOf('head') >= 0) {
-        youBodyMeshes.push(nm);
-      }
-    });
-  }
-  return {
-    ready: roles.examiner.state === 'ready' && roles.partner.state === 'ready',
-    settled: roles.examiner.state !== 'loading' && roles.partner.state !== 'loading',
-    geoBodyCount: geoBodyObjects.length,
-    geoBodyObjects,
-    icosphereCount: icospheres.length,
-    youBodyMeshes,
-    roles
-  };
-}
-
-function getDebugScene() {
-  return scene;
-}
-
 const SPK3D = {
   supported,
   mount,
@@ -6515,9 +5973,7 @@ const SPK3D = {
     props: getDebugProps,
     materialBounds: getDebugMaterialBounds,
     lightbox: getDebugLightbox,
-    anatomy: getDebugAnatomy,
-    glb: getDebugGlb,
-    scene: getDebugScene
+    anatomy: getDebugAnatomy
   },
   version: '1'
 };

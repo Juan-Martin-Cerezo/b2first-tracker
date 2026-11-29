@@ -266,14 +266,6 @@ def wait_for_env_ready(pg, timeout=20000):
     pg.wait_for_timeout(120)
 
 
-def wait_for_glb_ready(pg, timeout=25000):
-    pg.wait_for_function(
-        "() => { const g = window.SPK3D && window.SPK3D.__debug.glb(); return g && g.ready === true; }",
-        timeout=timeout,
-    )
-    pg.wait_for_timeout(120)
-
-
 def assert_rest_projections(pg, label):
     proj = pg.evaluate(
         """() => ({
@@ -327,7 +319,7 @@ def probe_room_third_color_buckets(pg):
 
 def attach_net_tracker(pg):
     """Collect responses without blocking Playwright's event dispatcher; call sum_net_tracker() after load."""
-    tracker = {"responses": [], "avatar_responses": [], "external_hosts": []}
+    tracker = {"responses": [], "external_hosts": []}
 
     def on_resp(resp):
         url = resp.url
@@ -336,8 +328,6 @@ def attach_net_tracker(pg):
             tracker["external_hosts"].append(url)
         if "/assets/speaking3d/env/" in u.path:
             tracker["responses"].append((u.path, resp))
-        elif "/assets/speaking3d/avatars/" in u.path:
-            tracker["avatar_responses"].append((u.path, resp))
 
     pg.on("response", on_resp)
     return tracker
@@ -355,24 +345,7 @@ def sum_net_tracker(tracker):
             nbytes = int(sz.get("responseBodySize") or 0)
         total += nbytes
         files.append({"path": path, "bytes": nbytes, "status": resp.status})
-    avatar_total = 0
-    avatar_files = []
-    for path, resp in tracker.get("avatar_responses", []):
-        cl = resp.headers.get("content-length")
-        if cl and cl.isdigit():
-            nbytes = int(cl)
-        else:
-            sz = resp.request.sizes()
-            nbytes = int(sz.get("responseBodySize") or 0)
-        avatar_total += nbytes
-        avatar_files.append({"path": path, "bytes": nbytes, "status": resp.status})
-    return {
-        "env_bytes": total,
-        "env_files": files,
-        "avatar_bytes": avatar_total,
-        "avatar_files": avatar_files,
-        "external_hosts": list(tracker["external_hosts"]),
-    }
+    return {"env_bytes": total, "env_files": files, "external_hosts": list(tracker["external_hosts"])}
 
 
 def measure_render_120_frames(pg):
@@ -605,7 +578,6 @@ def main():
 
         enter_part(dpg, 1)
         wait_for_env_ready(dpg)
-        wait_for_glb_ready(dpg)
 
         m1280 = measure_hud_and_stage(dpg)
         assert m1280["canvasW"] >= 0.96 * m1280["iw"], f"Canvas not full width: {m1280}"
@@ -621,93 +593,15 @@ def main():
 
         stats1280, seats1280 = assert_seats_and_figures(dpg)
         assert stats1280["tier"] == "desktop" and stats1280["envReady"] is True, stats1280
-        assert stats1280["drawCalls"] <= 60, f"Desktop draw calls over 60: {stats1280}"
-        assert stats1280["triangles"] <= 60000, f"Desktop triangles over 60k: {stats1280}"
-        assert stats1280["textures"] <= 16, f"Desktop textures over 16: {stats1280}"
+        assert stats1280["drawCalls"] <= 40, f"Desktop draw calls over 40: {stats1280}"
+        assert stats1280["triangles"] <= 34000, f"Desktop triangles over 34k: {stats1280}"
+        assert stats1280["textures"] <= 14, f"Desktop textures over 14: {stats1280}"
         assert isinstance(stats1280.get("avatars"), dict), stats1280
         for av_name in ("examiner", "partner", "assessor"):
             av_info = stats1280["avatars"][av_name]
-            tri_cap = 20000 if av_name in ("examiner", "partner") else 9000
-            assert 0 < av_info["tris"] <= tri_cap, f"Desktop avatar {av_name} tris over {tri_cap}: {av_info}"
+            assert 0 < av_info["tris"] <= 9000, f"Desktop avatar {av_name} tris over 9k: {av_info}"
             assert 0 < av_info["meshes"] <= 6, f"Desktop avatar {av_name} meshes over 6: {av_info}"
             assert av_info["fingers"] == 5, f"Desktop avatar {av_name} fingers != 5: {av_info}"
-
-        # SPK3D-9 / SPK3D-9b desktop GLB avatar checks:
-        # - exactly 2 GEO-body* meshes (examiner + partner, never candidate)
-        # - zero Icosphere, zero GLB textures
-        # - candidate ("you") has only first-person arms/hands, no body mesh
-        # - seated height of each avatar between 1.20 and 1.32 m, scale 1.0
-        # - at least one clothing material distinct from skin on each avatar
-        glb1280 = dpg.evaluate(
-            """() => {
-                const sc = window.SPK3D.__debug.scene();
-                const geoBodies = [];
-                const icospheres = [];
-                const youMeshes = [];
-                sc.traverse(o => {
-                    if (!o || !o.name) return;
-                    if (o.name.startsWith('GEO-body')) {
-                        if (o.skeleton) o.skeleton.update();
-                        o.computeBoundingBox();
-                        const bb = o.boundingBox;
-                        const mats = Array.isArray(o.material) ? o.material : (o.material ? [o.material] : []);
-                        const hasTextures = mats.some(m => m && (m.map || m.normalMap || m.roughnessMap || m.metalnessMap));
-                        geoBodies.push({
-                            name: o.name,
-                            isSkinnedMesh: !!o.isSkinnedMesh,
-                            height: bb ? Math.round((bb.max.y - bb.min.y) * 10000) / 10000 : null,
-                            hasTextures,
-                        });
-                    }
-                    if (o.name === 'Icosphere') icospheres.push(o.name);
-                });
-                const youObj = sc.getObjectByName('you');
-                if (youObj) {
-                    youObj.traverse(o => {
-                        if (o && o.isMesh) youMeshes.push(o.name || '');
-                    });
-                }
-                const headBone = sc.getObjectByName('DEF-spine.006');
-                return {
-                    dbg: window.SPK3D.__debug.glb(),
-                    geoBodies,
-                    icospheres,
-                    youMeshes,
-                    headBoneFound: !!(headBone && headBone.isBone),
-                };
-            }"""
-        )
-        assert len(glb1280["geoBodies"]) == 2 and glb1280["dbg"]["geoBodyCount"] == 2, (
-            f"Expected exactly 2 GEO-body* meshes in desktop scene: {glb1280}"
-        )
-        assert glb1280["icospheres"] == [], f"Stray Icosphere meshes found: {glb1280}"
-        assert glb1280["headBoneFound"] is True, f"DEF-spine.006 bone not accessible: {glb1280}"
-        assert glb1280["dbg"]["youBodyMeshes"] == [], f"Candidate unexpectedly has body meshes: {glb1280}"
-        assert not any(
-            m.startswith("GEO-body") or m.startswith("CLOTH-") or "torso" in m or "head" in m
-            for m in glb1280["youMeshes"]
-        ), f"Candidate must only have first-person arms/hands: {glb1280['youMeshes']}"
-        for gb in glb1280["geoBodies"]:
-            assert gb["isSkinnedMesh"] is True, gb
-            assert gb["hasTextures"] is False, f"GLB unexpectedly brought textures: {gb}"
-            assert gb["height"] is not None and 1.20 <= gb["height"] <= 1.32, (
-                f"GLB avatar seated height outside [1.20, 1.32] m: {gb}"
-            )
-        for role_name in ("examiner", "partner"):
-            rinfo = glb1280["dbg"]["roles"][role_name]
-            assert rinfo["mode"] == "glb" and rinfo["url"].endswith("_desktop.glb"), rinfo
-            assert rinfo["bones"]["head"] and rinfo["bones"]["neck"] and rinfo["bones"]["jaw"], rinfo
-            assert rinfo["height"] is not None and 1.20 <= rinfo["height"] <= 1.32, rinfo
-            assert rinfo["scale"] == [1, 1, 1], f"Avatar {role_name} scale != 1.0: {rinfo}"
-            mats = rinfo.get("materials") or []
-            skin_colors = {m["color"] for m in mats if m["mesh"].startswith("GEO-body")}
-            cloth_mats = [
-                m for m in mats
-                if m["mesh"].startswith("CLOTH-") and m["color"] and m["color"] not in skin_colors
-            ]
-            assert len(cloth_mats) >= 1, (
-                f"Desktop avatar {role_name} missing clothing material distinct from skin: {mats}"
-            )
 
         # SPK3D-7b anatomy checks: candidate has >= 5 named finger meshes per side resting above tabletop;
         # examiner face exposes >= 3 identifiable named features (eyebrows, nose, lips) with real geometry.
@@ -742,7 +636,6 @@ def main():
         d_net_summary = sum_net_tracker(d_net)
         assert d_net_summary["external_hosts"] == [], f"External requests detected on desktop: {d_net_summary['external_hosts']}"
         assert 0 < d_net_summary["env_bytes"] <= 8 * 1024 * 1024, f"Desktop env bytes out of budget: {d_net_summary}"
-        assert 0 < d_net_summary["avatar_bytes"] <= int(1.3 * 1024 * 1024), f"Desktop avatar GLB bytes over 1.3MB: {d_net_summary}"
 
         proj1280 = assert_rest_projections(dpg, "desktop_1280")
         probe = probe_canvas_variance(dpg)
@@ -771,8 +664,6 @@ def main():
         dpg.screenshot(path=photoreal_desktop_shot, timeout=90000)
         bodies_desktop_shot = os.path.join(OUT_DIR, "speaking3d_bodies_desktop_1280.png")
         dpg.screenshot(path=bodies_desktop_shot, timeout=90000)
-        realistic_1280_shot = os.path.join(OUT_DIR, "speaking3d_realistic_1280.png")
-        dpg.screenshot(path=realistic_1280_shot, timeout=90000)
 
         # SPK3D-7 examiner closeup at 1.2 m (examiner sits at z=-0.86 -> camera at z=+0.34)
         dpg.evaluate("() => window.SPK3D.__debug.setCamera([0.18, 1.15, 0.34], [0.18, 1.07, -0.86], 48)")
@@ -913,8 +804,7 @@ def main():
             timeout=20000, polling=100,
         )
 
-        # 2c. Mouth-sync check with fake analyser (including DEF-jaw bone rotation on GLB)
-        jaw_before = dpg.evaluate("() => window.SPK3D.__debug.glb().roles.examiner.jawBoneRotation")
+        # 2c. Mouth-sync check with fake analyser
         dpg.evaluate(
             """() => {
                 const fake = {
@@ -929,9 +819,7 @@ def main():
             timeout=20000, polling=100,
         )
         mouth_open = dpg.evaluate("() => window.SPK3D.__debug.state('examiner')")
-        jaw_open = dpg.evaluate("() => window.SPK3D.__debug.glb().roles.examiner.jawBoneRotation")
         assert mouth_open["mouthOpen"] > 1.0, mouth_open
-        assert jaw_before and jaw_open and abs(jaw_open["x"] - jaw_before["x"]) >= 0.05, (jaw_before, jaw_open)
         dpg.evaluate("() => window.SPK3D.setSpeaking(null, null)")
         dpg.wait_for_function(
             "() => window.SPK3D.__debug.state('examiner').mouthOpen < 0.6",
@@ -1016,7 +904,6 @@ def main():
         r_ex_e = dpg.evaluate("() => window.SPK3D.__debug.state('examiner')")
         r_ex_p = dpg.evaluate("() => window.SPK3D.__debug.state('partner')")
         r_ex_a = dpg.evaluate("() => window.SPK3D.__debug.state('assessor')")
-        bone_ex_you = dpg.evaluate("() => window.SPK3D.__debug.glb().roles.examiner.headBoneRotation")
         assert abs(r_ex_e["headYaw"]) < 0.16, f"Row 'examiner': examiner should look at candidate: {r_ex_e}"
         assert abs(r_ex_p["headYaw"]) < 0.25 and abs(r_ex_p["headYaw"] - r_you_p["headYaw"]) >= 0.40, (r_you_p, r_ex_p)
         assert r_ex_a["headPitch"] < 0, r_ex_a
@@ -1032,11 +919,7 @@ def main():
         r_pa_e = dpg.evaluate("() => window.SPK3D.__debug.state('examiner')")
         r_pa_p = dpg.evaluate("() => window.SPK3D.__debug.state('partner')")
         r_pa_a = dpg.evaluate("() => window.SPK3D.__debug.state('assessor')")
-        bone_ex_partner = dpg.evaluate("() => window.SPK3D.__debug.glb().roles.examiner.headBoneRotation")
         assert r_pa_e["headYaw"] < -0.30, f"Row 'partner': examiner must turn toward partner (negative yaw): {r_pa_e}"
-        assert bone_ex_you and bone_ex_partner and abs(bone_ex_partner["y"] - bone_ex_you["y"]) >= 0.15, (
-            f"DEF-spine.006 did not rotate when speaker changed: {bone_ex_you} -> {bone_ex_partner}"
-        )
         assert abs(r_pa_p["headYaw"]) < 0.25, f"Row 'partner': partner must address examiner: {r_pa_p}"
         assert r_pa_a["headPitch"] < 0, r_pa_a
 
@@ -1183,7 +1066,6 @@ def main():
         mpg.evaluate("if (typeof hideOnboarding === 'function') hideOnboarding(); setLang('en');")
         enter_part(mpg, 1)
         wait_for_env_ready(mpg)
-        wait_for_glb_ready(mpg)
 
         m390 = measure_hud_and_stage(mpg)
         stats390, _ = assert_seats_and_figures(mpg)
@@ -1205,33 +1087,15 @@ def main():
         assert m390["partGuideInDom"] and m390["interactive"]["speakingSkipBtn"]["exists"], m390
         assert stats390["mobile"] and not stats390["shadows"] and stats390["dpr"] <= 1.5, stats390
         assert stats390["tier"] == "phone" and stats390["envReady"] is True, stats390
-        assert stats390["drawCalls"] <= 45, f"Phone draw calls over 45: {stats390}"
-        assert stats390["triangles"] <= 26000, f"Phone triangles over 26k: {stats390}"
+        assert stats390["drawCalls"] <= 34, f"Phone draw calls over 34: {stats390}"
+        assert stats390["triangles"] <= 17000, f"Phone triangles over 17k: {stats390}"
         assert stats390["textures"] <= 14, f"Phone textures over 14: {stats390}"
         assert isinstance(stats390.get("avatars"), dict), stats390
         for av_name in ("examiner", "partner", "assessor"):
             av_info = stats390["avatars"][av_name]
-            tri_cap = 5000 if av_name in ("examiner", "partner") else 4000
-            assert 0 < av_info["tris"] <= tri_cap, f"Phone avatar {av_name} tris over {tri_cap}: {av_info}"
+            assert 0 < av_info["tris"] <= 4000, f"Phone avatar {av_name} tris over 4k: {av_info}"
             assert 0 < av_info["meshes"] <= 6, f"Phone avatar {av_name} meshes over 6: {av_info}"
             assert av_info["fingers"] == 0, f"Phone avatar {av_name} should have 0 fingers: {av_info}"
-        glb390 = mpg.evaluate("() => window.SPK3D.__debug.glb()")
-        assert glb390 and glb390["geoBodyCount"] == 2 and glb390["icosphereCount"] == 0, glb390
-        assert glb390["youBodyMeshes"] == [], f"Phone candidate unexpectedly has body meshes: {glb390}"
-        for role_name in ("examiner", "partner"):
-            rinfo = glb390["roles"][role_name]
-            assert rinfo["mode"] == "glb" and rinfo["url"].endswith("_phone.glb"), rinfo
-            assert rinfo["height"] is not None and 1.20 <= rinfo["height"] <= 1.32, rinfo
-            assert rinfo["scale"] == [1, 1, 1], f"Phone avatar {role_name} scale != 1.0: {rinfo}"
-            mats = rinfo.get("materials") or []
-            skin_colors = {m["color"] for m in mats if m["mesh"].startswith("GEO-body")}
-            cloth_mats = [
-                m for m in mats
-                if m["mesh"].startswith("CLOTH-") and m["color"] and m["color"] not in skin_colors
-            ]
-            assert len(cloth_mats) >= 1, (
-                f"Phone avatar {role_name} missing clothing material distinct from skin: {mats}"
-            )
         anat390 = mpg.evaluate("() => window.SPK3D.__debug.anatomy()")
         assert len(anat390["you"]["leftFingers"]) >= 5 and len(anat390["you"]["rightFingers"]) >= 5, anat390["you"]
         ex_feats_m = {f["name"]: f for f in anat390["examiner"]["features"]}
@@ -1252,7 +1116,6 @@ def main():
         mpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_hud_phone_390.png"), timeout=90000)
         mpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_photoreal_phone_390.png"), timeout=90000)
         mpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_bodies_phone_390.png"), timeout=90000)
-        mpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_realistic_390.png"), timeout=90000)
         assert m_errors == [], f"Phone 390 errors: {m_errors}"
         results["phone_390"] = {
             "hud": m390,
@@ -1759,62 +1622,41 @@ def main():
             cast_by_paper[pid] = c
 
             if pid == "01":
-                # Synthetic setCast({partner:{sex:'female'}}) flips only partner GLB/mesh
-                wait_for_glb_ready(gpg)
+                # Synthetic setCast({partner:{sex:'female'}}) flips only partner meshes
                 before_m = gpg.evaluate("() => window.SPK3D.__debug.stats().meshes")
-                before_g = gpg.evaluate("() => window.SPK3D.__debug.glb()")
-                assert before_g["roles"]["partner"]["url"].endswith("male_desktop.glb"), before_g
                 gpg.evaluate("() => window.SPK3D.setCast({partner:{sex:'female'}})")
-                gpg.wait_for_function(
-                    "() => { const g = window.SPK3D.__debug.glb(); return g && g.ready && g.roles.partner.url.endsWith('female_desktop.glb'); }",
-                    timeout=20000,
-                )
+                gpg.wait_for_timeout(100)
                 after_m = gpg.evaluate("() => window.SPK3D.__debug.stats().meshes")
                 after_c = gpg.evaluate("() => window.SPK3D.__debug.cast()")
-                after_g = gpg.evaluate("() => window.SPK3D.__debug.glb()")
                 assert after_c["partner"]["sex"] == "female" and after_c["examiner"]["sex"] == "male", after_c
-                assert after_g["roles"]["partner"]["meshName"] != before_g["roles"]["partner"]["meshName"], (before_g, after_g)
-                assert after_g["roles"]["examiner"]["url"].endswith("male_desktop.glb"), after_g
+                assert after_m["partner"] != before_m["partner"], (before_m, after_m)
+                assert 0 < (after_m["partner"] - before_m["partner"]) <= 2, (before_m, after_m)
                 assert after_m["examiner"] == before_m["examiner"], (before_m, after_m)
                 assert after_m["assessor"] == before_m["assessor"], (before_m, after_m)
                 assert after_m["you"] == before_m["you"], (before_m, after_m)
                 # Invalid sex normalises to male without throwing
                 gpg.evaluate("() => window.SPK3D.setCast({partner:{sex:'not_a_sex'}})")
-                gpg.wait_for_function(
-                    "() => { const g = window.SPK3D.__debug.glb(); return g && g.ready && g.roles.partner.url.endsWith('male_desktop.glb'); }",
-                    timeout=20000,
-                )
+                gpg.wait_for_timeout(80)
                 reset_c = gpg.evaluate("() => window.SPK3D.__debug.cast()")
                 assert reset_c["partner"]["sex"] == "male", reset_c
                 results["cast_mesh_delta"] = {"before": before_m, "after": after_m}
 
             if pid == "02":
-                # SPK3D-7/SPK3D-9 female proportion + desktop GLB checks on paper 02 (female partner Sophie)
-                wait_for_glb_ready(gpg)
+                # SPK3D-7 female proportion + desktop budget checks on paper 02 (female partner Sophie)
                 fem_st = gpg.evaluate("() => window.SPK3D.__debug.state('partner')")
                 fem_stats = gpg.evaluate("() => window.SPK3D.__debug.stats().avatars.partner")
-                fem_glb = gpg.evaluate("() => window.SPK3D.__debug.glb().roles.partner")
                 assert fem_st["sex"] == "female", fem_st
                 assert fem_st["hips"] > 0.40 and fem_st["shoulder"] > fem_st["hips"] and fem_st["headTop"] > fem_st["shoulder"], fem_st
                 hip_sh_diff = abs(fem_st["hipWidth"] - fem_st["shoulderWidth"]) / fem_st["shoulderWidth"]
                 assert hip_sh_diff <= 0.08, f"Female hips not within +-8% of shoulders: {fem_st}"
                 fem_head_ratio = fem_st["headHeight"] / fem_st["headTop"]
                 assert abs(fem_head_ratio - (1.0 / 7.5)) / (1.0 / 7.5) <= 0.15, (fem_head_ratio, fem_st)
-                assert 0 < fem_stats["tris"] <= 20000 and 0 < fem_stats["meshes"] <= 6 and fem_stats["fingers"] == 5, fem_stats
-                assert fem_glb["mode"] == "glb" and fem_glb["url"].endswith("female_desktop.glb"), fem_glb
-                assert fem_glb["height"] is not None and 1.20 <= fem_glb["height"] <= 1.32, fem_glb
-                fem_mats = fem_glb.get("materials") or []
-                fem_skin = {m["color"] for m in fem_mats if m["mesh"].startswith("GEO-body")}
-                assert any(
-                    m["mesh"].startswith("CLOTH-") and m["color"] and m["color"] not in fem_skin
-                    for m in fem_mats
-                ), f"Female avatar missing clothing material distinct from skin: {fem_mats}"
-                results["female_proportions"] = {"state": fem_st, "stats": fem_stats, "glb": fem_glb}
+                assert 0 < fem_stats["tris"] <= 9000 and 0 < fem_stats["meshes"] <= 6 and fem_stats["fingers"] == 5, fem_stats
+                results["female_proportions"] = {"state": fem_st, "stats": fem_stats}
 
                 # Drag left (-260 px) to frame female partner Sophie for screenshot.
                 # Re-open the paper so the stage is mounted; the loop above left us on paper 04.
                 enter_part(gpg, 1, test_id="02")
-                wait_for_glb_ready(gpg)
                 gpg.wait_for_selector("#speaking3dStage canvas", state="attached", timeout=20000)
                 # Software GL sometimes reports a zero-width canvas for the first frames.
                 for _ in range(40):
@@ -1851,16 +1693,12 @@ def main():
                 gpg.wait_for_timeout(350)
                 gpg.evaluate("() => document.querySelector('#speaking3dBtn').click()")
                 gpg.wait_for_function("() => window.SPK3D.isMounted()", timeout=20000, polling=100)
-                wait_for_glb_ready(gpg)
                 c_remount = gpg.evaluate("() => window.SPK3D.__debug.cast()")
                 assert c_remount["partner"]["sex"] == "female", c_remount
 
                 # Force examiner female via setCast for screenshot
                 gpg.evaluate("() => window.SPK3D.setCast({examiner:{name:'Ms Clarke', sex:'female'}})")
-                gpg.wait_for_function(
-                    "() => { const g = window.SPK3D.__debug.glb(); return g && g.ready && g.roles.examiner.url.endsWith('female_desktop.glb'); }",
-                    timeout=20000,
-                )
+                gpg.wait_for_timeout(180)
                 c_fem_ex = gpg.evaluate("() => window.SPK3D.__debug.cast()")
                 assert c_fem_ex["examiner"]["sex"] == "female" and c_fem_ex["visibleSexes"] == ["female"], c_fem_ex
                 gpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_female_examiner_1280.png"), timeout=90000)
@@ -1871,46 +1709,6 @@ def main():
         assert g_errors == [], f"Gender cast test errors: {g_errors}"
         results["cast_by_paper"] = cast_by_paper
         gctx.close()
-
-        # =====================================================================
-        # 13. SPK3D-9: GLB 404 fallback -> scene mounts with procedural avatars, zero JS errors
-        # =====================================================================
-        fbctx = browser.new_context(viewport={"width": 1280, "height": 800})
-        fbpg = fbctx.new_page()
-        fb_page_errors = []
-        fb_console_errors = []
-        fbpg.on("pageerror", lambda e: fb_page_errors.append(str(e)))
-        fbpg.on(
-            "console",
-            lambda m: fb_console_errors.append(m.text)
-            if m.type == "error" and "Failed to load resource" not in m.text
-            else None,
-        )
-        fbpg.route("**/assets/speaking3d/avatars/*.glb", lambda route: route.fulfill(status=404, body=b"not found"))
-        fbpg.add_init_script(
-            "localStorage.setItem('b2first_user', %s);" % json.dumps(json.dumps(user))
-        )
-        fbpg.goto(url + "app?spk3d=1", wait_until="networkidle")
-        fbpg.wait_for_timeout(200)
-        fbpg.evaluate("if (typeof hideOnboarding === 'function') hideOnboarding(); setLang('en');")
-        enter_part(fbpg, 1, test_id="01")
-        fbpg.wait_for_function(
-            "() => { const g = window.SPK3D && window.SPK3D.__debug.glb(); return g && g.settled === true; }",
-            timeout=20000,
-        )
-        fb_stats, _ = assert_seats_and_figures(fbpg)
-        fb_glb = fbpg.evaluate("() => window.SPK3D.__debug.glb()")
-        fb_probe = probe_canvas_variance(fbpg)
-        assert fb_glb["geoBodyCount"] == 0, fb_glb
-        assert fb_glb["roles"]["examiner"]["mode"] == "procedural", fb_glb
-        assert fb_glb["roles"]["partner"]["mode"] == "procedural", fb_glb
-        assert fb_stats["avatars"]["examiner"]["meshes"] >= 4, fb_stats
-        assert fb_stats["avatars"]["partner"]["meshes"] >= 4, fb_stats
-        assert fb_probe["ok"] and fb_probe["variance"] > 0, fb_probe
-        assert fb_page_errors == [], f"GLB 404 fallback page errors: {fb_page_errors}"
-        assert fb_console_errors == [], f"GLB 404 fallback console errors: {fb_console_errors}"
-        results["glb_404_fallback"] = {"stats": fb_stats, "glb": fb_glb}
-        fbctx.close()
 
         browser.close()
 
