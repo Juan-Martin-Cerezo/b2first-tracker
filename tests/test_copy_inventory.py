@@ -168,12 +168,12 @@ with sync_playwright() as p:
     pg.wait_for_timeout(300)
     started = pg.evaluate(
         """() => ({
-            badge: (document.querySelector('#resourcesList .badge') || {}).textContent || '',
+            text: (document.querySelector('#studioMonA') || {}).innerText || '',
             view: (document.querySelector('.view.active') || {}).id || '',
         })"""
     )
-    assert "full" not in started["badge"].lower(), started
-    assert "part" in started["badge"].lower(), started
+    assert "full paper" not in started["text"].lower(), started
+    assert "part" in started["text"].lower(), started
     OUT["start_by_part"] = started
 
     # 2. The log only has the row types those sessions write.
