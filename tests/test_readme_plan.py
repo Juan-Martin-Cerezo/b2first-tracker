@@ -71,10 +71,6 @@ full = [(t, int(m)) for t, m in re.findall(r"\['(\w+)',\s*(\d+)\]",
 check("full_section_parsed", len(full) == 4, full)
 full_min = dict(full)
 
-pairs_block = re.search(r"const WEEK_SKILL_PAIRS=\[(.*?)\];", index, re.S)
-pairs = re.findall(r"\['(\w+)','(\w+)'\]", pairs_block.group(1) if pairs_block else "")
-check("week_pairs_parsed", len(pairs) == 2, pairs)
-
 modes_block = re.search(r"const ROTATION_MODES=\[(.*?)\];", index, re.S)
 modes = re.findall(r"'([a-z-]+)'", modes_block.group(1) if modes_block else "")
 check("rotation_modes", modes == ["by-part", "full-section"], modes)
@@ -91,13 +87,8 @@ check("mode_labels_present",
 check("mode_values_used_by_ui",
       'value="by-part"' in index and 'value="full-section"' in index)
 
-# --- By part: the skill pairs and the units-per-session range -------------
-pair_sentence = "{} with {}, then {} with {}".format(
-    SKILL_LABEL[pairs[0][0]], SKILL_LABEL[pairs[0][1]],
-    SKILL_LABEL[pairs[1][0]], SKILL_LABEL[pairs[1][1]])
-check("week_pairs_sentence", pair_sentence in section, pair_sentence)
-
-per_range = re.search(r"n>=(\d+)&&n<=(\d+)", index)
+# --- By part: the units-per-session range --------------------------------
+per_range = re.search(r"function normalizeItemsPerSession\(v\)\{.*?n>=(\d+)&&n<=(\d+)", index, re.S)
 per_lo, per_hi = (int(per_range.group(1)), int(per_range.group(2))) if per_range else (None, None)
 check("items_per_session_range",
       per_range is not None and "{}–{} units".format(per_lo, per_hi) in section,

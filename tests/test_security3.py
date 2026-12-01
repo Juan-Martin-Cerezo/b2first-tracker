@@ -355,20 +355,6 @@ check("G3_verifier_detects_tamper",
 # ---------------------------------------------------------------------------
 # H. New security events, never with content or secrets
 # ---------------------------------------------------------------------------
-os.environ["B2_SPK_AZURE_KEY"] = "test-key"
-os.environ["B2_SPK_AZURE_REGION"] = "eastus"
-st_pa, _b_pa, _h_pa = req("POST", "/api/speaking/pa", {"format": "exe"},
-                          token=MAIN_TOK)
-del os.environ["B2_SPK_AZURE_KEY"]
-del os.environ["B2_SPK_AZURE_REGION"]
-
-os.environ["B2_SPK_GOOGLE_KEY"] = "test-google-key"
-orig_mint = S._spk_mint_token
-S._spk_mint_token = lambda _key: ("ephemeral-token-xyz", None)
-st_tok, body_tok, _ = req("POST", "/api/speaking/token", {}, token=MAIN_TOK)
-del os.environ["B2_SPK_GOOGLE_KEY"]
-S._spk_mint_token = orig_mint
-
 orig_limit = S.RATE_USER_API
 S.RATE_USER_API = 1
 S._RATE.clear()
@@ -380,10 +366,6 @@ S._RATE.clear()
 st_lo, _b_lo, _h_lo = req("POST", "/api/logout", {"token": MAIN_TOK})
 events_now = audit_events()
 names = {e.get("event") for e in events_now}
-check("H1_pa_rejected_logged",
-      st_pa == 422 and "pa_rejected" in names, f"{st_pa} {sorted(names)}")
-check("H2_token_minted_logged",
-      st_tok == 200 and "token_minted" in names, f"{st_tok} {body_tok[:60]}")
 check("H3_rate_limited_by_user_logged",
       st_r1 == 200 and st_r2 == 429 and "rate_limited_by_user" in names,
       f"{st_r1} {st_r2}")
@@ -401,7 +383,6 @@ check("H5_no_content_or_secrets_in_audit",
       and marker not in audit_text
       and main["token"] not in audit_text
       and "Sec3-very-unique-pass!" not in audit_text
-      and "ephemeral-token-xyz" not in audit_text
       and "test-google-key" not in audit_text,
       f"{st_ai}")
 
@@ -409,7 +390,7 @@ check("H5_no_content_or_secrets_in_audit",
 # I. Content-Length pre-check (reject before the body is read)
 # ---------------------------------------------------------------------------
 t0 = time.time()
-st_i1, _raw1 = raw(b"POST /api/speaking/pa HTTP/1.1\r\nHost: localhost\r\n"
+st_i1, _raw1 = raw(b"POST /api/speaking/v3/sessions HTTP/1.1\r\nHost: localhost\r\n"
                    b"Connection: close\r\nContent-Type: application/json\r\n"
                    b"Content-Length: 2500000\r\n\r\n")
 dt1 = time.time() - t0
@@ -418,7 +399,7 @@ st_i2, _raw2 = raw(b"PUT /api/progress?user=owner HTTP/1.1\r\nHost: localhost\r\
                    b"Connection: close\r\nContent-Type: application/json\r\n"
                    b"Content-Length: 2500000\r\n\r\n")
 dt2 = time.time() - t0
-check("I1_pa_content_length_413",
+check("I1_speaking_content_length_413",
       st_i1 == 413 and dt1 < 2.0, f"{st_i1} {dt1:.2f}s")
 check("I2_progress_content_length_413",
       st_i2 == 413 and dt2 < 2.0, f"{st_i2} {dt2:.2f}s")
