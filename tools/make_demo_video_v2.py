@@ -152,10 +152,10 @@ VO_SCRIPT = [
     {
         "id": "v2_reveal",
         "start": 4.25,
-        "text": "Meet FirstTracker — your AI examiner for Writing, Speaking, and an adaptive daily plan.",
+        "text": "Meet FirstTracker — an AI study assistant built for B2 First students.",
         "captions": [
-            (0.00, 0.48, "Meet FirstTracker — your AI B2 First examiner"),
-            (0.48, 1.00, "for Writing, Speaking & an adaptive daily plan."),
+            (0.00, 0.50, "Meet FirstTracker — an AI study assistant"),
+            (0.50, 1.00, "built for B2 First students."),
         ],
     },
     {
@@ -189,30 +189,30 @@ VO_SCRIPT = [
     {
         "id": "v6_spk_3d",
         "start": 30.25,
-        "text": "Step into the live Three-D exam room. Hold to speak with Gemini Speech — in memory only, zero recordings stored.",
+        "text": "Step into the optional Three-D exam room. Hold to speak with your AI examiner — in memory only, zero recordings stored.",
         "captions": [
-            (0.00, 0.36, "Step into the live 3D exam room."),
-            (0.36, 0.70, "Hold to speak with Gemini Speech —"),
+            (0.00, 0.36, "Step into the optional 3D exam room."),
+            (0.36, 0.70, "Hold to speak with your AI examiner —"),
             (0.70, 1.00, "in memory only · zero recordings stored."),
         ],
     },
     {
         "id": "v7_montage",
         "start": 37.30,
-        "text": "Every day, an adaptive plan picks your weakest parts, sixty-five curated sources, and Grade A progress charts.",
+        "text": "Every day, an adaptive plan picks your weakest parts, sixty-five practice materials, and Grade A progress charts.",
         "captions": [
             (0.00, 0.38, "An adaptive daily plan targets your weakest parts,"),
-            (0.38, 0.70, "backed by 65 free-first curated sources"),
+            (0.38, 0.70, "backed by 65 practice materials"),
             (0.70, 1.00, "and real Grade A progress charts."),
         ],
     },
     {
         "id": "v8_outro",
-        "start": 45.20,
-        "text": "DeepSeek, Gemini AI, Three.js, and 142 test suites. Start free today at firsttracker.app.",
+        "start": 46.00,
+        "text": "A complete AI study loop for Cambridge B2 First. Start free today at firsttracker.app.",
         "captions": [
-            (0.00, 0.55, "DeepSeek + Gemini AI · 3D room · 142 test suites."),
-            (0.55, 1.00, "Start free today at firsttracker.app"),
+            (0.00, 0.56, "A complete AI study loop for Cambridge B2 First."),
+            (0.56, 1.00, "Start free today at firsttracker.app"),
         ],
     },
 ]
@@ -2206,12 +2206,12 @@ class MotionStudio:
         self.draw_masked_text(img, "FirstTracker", W // 2, 360, get_font(162, "display"), WHITE, (lt - 0.14) / 0.42, rise_px=100, align="center")
         self.draw_underline(d, W // 2 - 430, 540, 860, 10, (lt - 0.38) / 0.38, BLUE)
         self.draw_masked_text(
-            img, "AI EXAMINER FOR CAMBRIDGE B2 FIRST",
+            img, "AI STUDY ASSISTANT FOR B2 FIRST STUDENTS",
             W // 2, 578, get_font(38, "mono"), BLUE_BRIGHT, (lt - 0.42) / 0.38, rise_px=40, align="center",
         )
 
         # 3 sliding pillar pills snapping in on half-beats
-        pillars = [("01  WRITING AI", BLUE), ("02  SPEAKING 3D", EMERALD), ("03  ADAPTIVE PLAN", CYAN)]
+        pillars = [("01  AI WRITING", BLUE), ("02  SPEAKING + 3D", EMERALD), ("03  ADAPTIVE PLAN", CYAN)]
         start_x = 340
         for idx, (lbl, col) in enumerate(pillars):
             pu = ease_out_expo((lt - (0.72 + idx * 0.18)) / 0.32)
@@ -2259,51 +2259,50 @@ class MotionStudio:
         self.draw_masked_text(img, subtitle, 176, 612, get_font(44, "sans"), SILVER, (lt - 0.46) / 0.36, rise_px=42)
         return np.asarray(img.convert("RGB"), dtype=np.uint8)
 
-    def render_shot19_stats(self, lt):
-        """45.5-48.0s: 4-card kinetic telemetry burst with bold animated counters."""
+    def render_shot19_benefit(self, lt):
+        """45.5-48.0s: Clean benefit-led kinetic summary of the complete B2 First study loop."""
         from PIL import Image, ImageDraw
         img = Image.fromarray(self.bg_blue).convert("RGBA")
         d = ImageDraw.Draw(img, "RGBA")
 
-        self.draw_masked_text(img, "SHIPPED ARCHITECTURE  ·  NO BOLT-ONS", 120, 110, get_font(30, "mono"), BLUE_BRIGHT, lt / 0.30, rise_px=30)
-        self.draw_masked_text(img, "Built for exam day.", 116, 158, get_font(104, "display"), WHITE, (lt - 0.06) / 0.36, rise_px=75)
-        self.draw_underline(d, 120, 282, 640, 9, (lt - 0.22) / 0.35, BLUE)
+        self.draw_masked_text(img, "ONE COMPLETE STUDY LOOP", 120, 108, get_font(30, "mono"), BLUE_BRIGHT, lt / 0.30, rise_px=30)
+        self.draw_masked_text(img, "Practise. Get feedback. Improve.", 116, 156, get_font(90, "display"), WHITE, (lt - 0.06) / 0.36, rise_px=70)
+        self.draw_underline(d, 120, 272, 760, 9, (lt - 0.22) / 0.35, BLUE)
 
-        cards = [
-            (4, "4", "CAMBRIDGE BANDS", "DeepSeek + Gemini AI", BLUE),
-            (3, "3D", "LIVE EXAM ROOM", "Vendored Three.js + PTT", EMERALD),
-            (65, "65", "CURATED SOURCES", "Free official packs first", CYAN),
-            (142, "142", "TEST SUITES", "Python stdlib + Vanilla JS", AMBER),
+        rows = [
+            ("01", "AI WRITING", "Four Cambridge bands, quoted evidence & three rewrites", BLUE),
+            ("02", "AI SPEAKING", "British AI examiner, AI partner & optional 3D exam room", EMERALD),
+            ("03", "DAILY PLAN", "Weakest parts first, 65 practice materials & progress charts", CYAN),
         ]
-        cw, ch = 400, 405
-        gap = 32
-        sx = 120
-        sy = 348
-        for i, (target_n, final_lbl, heading, sub, col) in enumerate(cards):
-            cu = ease_out_expo((lt - (0.18 + i * 0.22)) / 0.45)
-            if cu <= 0.01:
+        rx, rw, rh, gap = 120, 1680, 138, 24
+        sy = 336
+        f_num = get_font(42, "mono")
+        f_title = get_font(38, "display")
+        f_desc = get_font(32, "sans_reg")
+        for i, (num, heading, desc, col) in enumerate(rows):
+            ru = ease_out_expo((lt - (0.18 + i * 0.22)) / 0.42)
+            if ru <= 0.01:
                 continue
-            cx = sx + i * (cw + gap)
-            cy = sy + int((1.0 - cu) * 70)
-            a = int(255 * min(1.0, cu * 1.4))
-            d.rounded_rectangle([cx, cy, cx + cw, cy + ch], radius=24, fill=(18, 26, 44, int(242 * cu)), outline=(*col, int(195 * cu)), width=2)
-            # Sliding top color bar
-            d.rounded_rectangle([cx + 28, cy + 26, cx + 28 + int((cw - 56) * cu), cy + 34], radius=4, fill=(*col, a))
-
-            # Animated number counter
-            cnt_u = ease_out_expo((lt - (0.28 + i * 0.22)) / 0.65)
-            if final_lbl == "3D":
-                val_txt = "3D" if cnt_u > 0.45 else f"{max(1, int(round(3 * cnt_u)))}D"
-            else:
-                val_txt = str(int(round(target_n * cnt_u)))
-            d.text((cx + 32, cy + 74), val_txt, font=get_font(128, "display"), fill=(*WHITE, a))
-            d.text((cx + 32, cy + 236), heading, font=get_font(28, "sans"), fill=(*col, a))
-            d.text((cx + 32, cy + 282), sub, font=get_font(25, "sans_reg"), fill=(*SILVER, a))
+            x0 = rx + int((1.0 - ru) * 110)
+            y0 = sy + i * (rh + gap)
+            a = int(255 * min(1.0, ru * 1.4))
+            d.rounded_rectangle(
+                [x0, y0, x0 + rw, y0 + rh],
+                radius=22,
+                fill=(18, 26, 44, int(242 * ru)),
+                outline=(*col, int(195 * ru)),
+                width=2,
+            )
+            # Left vertical accent bar
+            d.rounded_rectangle([x0 + 22, y0 + 24, x0 + 34, y0 + rh - 24], radius=6, fill=(*col, a))
+            d.text((x0 + 64, y0 + 44), num, font=f_num, fill=(*col, a))
+            d.text((x0 + 168, y0 + 46), heading, font=f_title, fill=(*WHITE, a))
+            d.text((x0 + 505, y0 + 50), desc, font=f_desc, fill=(*SILVER, a))
 
         return np.asarray(img.convert("RGB"), dtype=np.uint8)
 
     def render_shot21_cta(self, lt):
-        """50.5-54.0s: Clean final beat-drop closing lockup on firsttracker.app."""
+        """50.5-54.0s: Clean benefit-led closing lockup on firsttracker.app."""
         from PIL import Image, ImageDraw
         img = Image.fromarray(self.bg_blue).convert("RGBA")
         d = ImageDraw.Draw(img, "RGBA")
@@ -2323,21 +2322,21 @@ class MotionStudio:
         self.draw_masked_text(img, "firsttracker.app", W // 2, 355, get_font(148, "display"), WHITE, (lt - 0.12) / 0.40, rise_px=95, align="center")
         self.draw_underline(d, W // 2 - 520, 526, 1040, 11, (lt - 0.36) / 0.42, BLUE)
         self.draw_masked_text(
-            img, "Your AI Examiner for Cambridge B2 First",
+            img, "Your AI study assistant for Cambridge B2 First",
             W // 2, 572, get_font(48, "sans"), SILVER, (lt - 0.42) / 0.38, rise_px=45, align="center",
         )
 
-        # Clean trust pill bar
+        # Clean benefit-led pill
         pu = ease_out_expo((lt - 0.72) / 0.40)
         if pu > 0.01:
-            txt = "FREE DURING BETA   ·   NO CREDIT CARD   ·   ZERO AUDIO STORED"
-            f = get_font(28, "mono")
+            txt = "FREE DURING BETA"
+            f = get_font(30, "mono")
             tw = d.textlength(txt, font=f)
-            pw = int(tw + 76)
+            pw = int(tw + 96)
             px = (W - pw) // 2
             py = 696 + int((1.0 - pu) * 28)
             d.rounded_rectangle([px, py, px + pw, py + 72], radius=36, fill=(18, 28, 48, int(235 * pu)), outline=(*EMERALD, int(210 * pu)), width=2)
-            d.text((px + 38, py + 21), txt, font=f, fill=(*WHITE, int(255 * pu)))
+            d.text((px + 48, py + 20), txt, font=f, fill=(*WHITE, int(255 * pu)))
 
         # Gentle fade to deep obsidian on final 0.45s
         out = np.asarray(img.convert("RGB"), dtype=np.uint8)
@@ -2440,7 +2439,7 @@ class MotionStudio:
         d = ImageDraw.Draw(ov, "RGBA")
 
         # Bottom-left badge cleanly above edge, top-right live voice equalizer during PTT
-        self.draw_pill_tag(img, "LIVE 3D EXAM ROOM  ·  THREE.JS", 36, H - 86, accent=EMERALD, progress=lt / 0.35)
+        self.draw_pill_tag(img, "OPTIONAL 3D EXAM ROOM", 36, H - 86, accent=EMERALD, progress=lt / 0.35)
 
         if 2.4 <= lt <= 5.4:
             wu = ease_out_expo(min(1.0, (lt - 2.4) / 0.28))
@@ -2460,7 +2459,7 @@ class MotionStudio:
                 d.rounded_rectangle([bx, by, bx + 6, by + bh], radius=3, fill=(*EMERALD, int(255 * wu)))
             img.alpha_composite(ov)
         elif lt > 0.6:
-            self.draw_pill_tag(img, "GEMINI SPEECH  ·  ZERO AUDIO STORED", W - 36, H - 86, accent=BLUE_BRIGHT, progress=(lt - 0.6) / 0.35, right_align=True)
+            self.draw_pill_tag(img, "LIVE VOICE  ·  ZERO AUDIO STORED", W - 36, H - 86, accent=BLUE_BRIGHT, progress=(lt - 0.6) / 0.35, right_align=True)
 
         return np.asarray(img.convert("RGB"), dtype=np.uint8)
 
@@ -2581,7 +2580,7 @@ def stage_render():
         (38.0, 40.5, "s16_today",       "left"),
         (40.5, 43.0, "s17_library",     "right"),
         (43.0, 45.5, "s18_progress",    "up"),
-        (45.5, 48.0, "s19_stats",       "left"),
+        (45.5, 48.0, "s19_benefit",     "left"),
         (48.0, 50.5, "s20_flash4",      None),    # 4 rapid 0.625s match-cut flashes!
         (50.5, 54.0, "s21_cta",         None),    # Final beat drop lockup!
     ]
@@ -2657,7 +2656,7 @@ def stage_render():
             return np.asarray(img.convert("RGB"), dtype=np.uint8)
 
         if name == "s11_sec_spk":
-            return studio.render_section_wipe(lt, "02", "AI SPEAKING", "BRITISH EXAMINER  ·  AI PARTNER  ·  LIVE 3D ROOM", accent=EMERALD, bg_arr=studio.bg_emerald)
+            return studio.render_section_wipe(lt, "02", "AI SPEAKING", "BRITISH EXAMINER  ·  AI PARTNER  ·  OPTIONAL 3D ROOM", accent=EMERALD, bg_arr=studio.bg_emerald)
 
         if name == "s12_spk_cat":
             n_src = clips.length("spk_cat")
@@ -2694,7 +2693,7 @@ def stage_render():
             z = 1.06 - 0.05 * ease_out_expo(lt / 0.7)
             fr = crop_zoom_frame(clips.get("today", idx), zoom=z, cx_norm=0.50, cy_norm=0.46)
             img = Image.fromarray(fr).convert("RGBA")
-            studio.draw_pill_tag(img, "TODAY  ·  DETERMINISTIC ADAPTIVE PLAN", 36, H - 170, accent=CYAN, progress=lt / 0.30, right_align=False)
+            studio.draw_pill_tag(img, "TODAY  ·  ADAPTIVE DAILY PLAN", 36, H - 170, accent=CYAN, progress=lt / 0.30, right_align=False)
             return np.asarray(img.convert("RGB"), dtype=np.uint8)
 
         if name == "s17_library":
@@ -2713,8 +2712,8 @@ def stage_render():
             fr = studio.overlay_counter_badge(fr, lt, 80, "%+", "GRADE A ZONE TRACKED LIVE", accent=EMERALD)
             return fr
 
-        if name == "s19_stats":
-            return studio.render_shot19_stats(lt)
+        if name == "s19_benefit":
+            return studio.render_shot19_benefit(lt)
 
         if name == "s20_flash4":
             # Rapid 4-way match-cut climax montage (0.625s per micro-cut = 4 cuts on the beat!)
@@ -2726,10 +2725,10 @@ def stage_render():
                 lbl, col = "17/20  ·  4 CAMBRIDGE BANDS", BLUE
             elif slot == 1:
                 fr = crop_zoom_frame(clips.get("fl_3d", slt * 20), zoom=z, cx_norm=0.50, cy_norm=0.48)
-                lbl, col = "LIVE 3D EXAM ROOM", EMERALD
+                lbl, col = "OPTIONAL 3D EXAM ROOM", EMERALD
             elif slot == 2:
                 fr = crop_zoom_frame(clips.get("fl_lib", slt * FPS), zoom=z, cx_norm=0.50, cy_norm=0.48)
-                lbl, col = "65 CURATED SOURCES", CYAN
+                lbl, col = "65 FREE-FIRST SOURCES", CYAN
             else:
                 fr = crop_zoom_frame(clips.get("fl_prog", slt * FPS), zoom=z, cx_norm=prog_cx, cy_norm=prog_cy)
                 lbl, col = "GRADE A PROGRESS", EMERALD
@@ -2850,7 +2849,7 @@ def stage_render():
         (39.2, "14_today_plan"),
         (41.8, "15_library_65"),
         (44.2, "16_progress_gradeA"),
-        (47.2, "17_stats_burst"),
+        (47.2, "17_benefit_loop"),
         (52.2, "18_closing_cta"),
     ]
     for ts, tag in sample_times:
