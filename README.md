@@ -83,6 +83,15 @@ The plan is deliberately **not** an LLM output. A 12-question diagnostic ranks w
 
 ---
 
+## Demo
+
+Watch the 89-second walkthrough recorded directly from the live app (**1080p30 H.264**, English voiceover + real AI Writing, Speaking & 3D exam room captures):
+
+- **Video:** [`docs/demo/firsttracker-demo.mp4`](docs/demo/firsttracker-demo.mp4)
+- **Shot list, AI credits & reproducible build:** [`docs/DEMO.md`](docs/DEMO.md) · [`docs/demo/build_demo.sh`](docs/demo/build_demo.sh)
+
+---
+
 ## Screenshots
 
 <a href="https://firsttracker.app"><img src="docs/screenshots/landing-hero.webp" alt="B2 First Tracker landing page: AI writing corrector, AI speaking examiner and adaptive plan"></a>
