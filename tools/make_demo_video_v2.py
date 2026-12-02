@@ -532,7 +532,7 @@ def _save_clip(ctx, page, dest_name, wall_start, marks):
     return {"path": dest, "duration": round(dur, 3), "marks": scaled_marks}
 
 
-def stage_capture():
+def stage_capture(only_clips=None):
     """Boot isolated server and record live 1080p HiDPI Playwright clips with cursor + ripples."""
     ensure_dirs()
     sys.path.insert(0, REPO_ROOT)
@@ -540,12 +540,20 @@ def stage_capture():
     from helpers import isolated_server, login_user
     from playwright.sync_api import sync_playwright
 
+    only_set = set(only_clips) if only_clips else None
+    def want(key):
+        return only_set is None or key in only_set
+
     name = "demo-candidate-v2"
     pw = "demo-candidate-pass-9"
     url = isolated_server(extra_env={"B2_SPK_TEST_MODE": "1", "B2_OWNER_UIDS": name}) + "/"
     print(f"[capture] Isolated server ready at {url}", flush=True)
 
-    meta = {"width": W, "height": H, "boxes": {}, "clips": {}}
+    if only_set and os.path.exists(META_PATH):
+        with open(META_PATH, "r", encoding="utf-8") as fh:
+            meta = json.load(fh)
+    else:
+        meta = {"width": W, "height": H, "boxes": {}, "clips": {}}
 
     with sync_playwright() as p:
         browser = p.chromium.launch(args=[
@@ -599,12 +607,7 @@ def stage_capture():
 
             def start(self):
                 self.frames = []
-                if not self.skip_screenshots:
-                    init_jpg = self.pg.screenshot(type="jpeg", quality=93)
-                    self.t0 = time.monotonic()
-                    self.frames.append((0.0, init_jpg))
-                else:
-                    self.t0 = time.monotonic()
+                self.t0 = time.monotonic()
                 self.cdp.on("Page.screencastFrame", self._on_frame)
                 self.cdp.send("Page.startScreencast", {
                     "format": "jpeg",
@@ -613,6 +616,12 @@ def stage_capture():
                     "maxHeight": self.vp_h,
                     "everyNthFrame": 1,
                 })
+                if not self.skip_screenshots:
+                    # Wait briefly for CDP screencast warmup, then anchor t=0.0 cleanly with a crisp frame
+                    self.pg.wait_for_timeout(180)
+                    init_jpg = self.pg.screenshot(type="jpeg", quality=93)
+                    self.t0 = time.monotonic()
+                    self.frames = [(0.0, init_jpg)]
                 return self.t0
 
             def stop_and_save(self, dest_name):
@@ -796,56 +805,49 @@ def stage_capture():
         # ------------------------------------------------------------------
         # 1. LANDING PAGE (1920x1080 dark mode, cursor sweep + smooth scroll)
         # ------------------------------------------------------------------
-        print("[capture] 1/12 Landing page...", flush=True)
-        lctx = browser.new_context(
-            viewport={"width": APP_W, "height": APP_H},
-            device_scale_factor=1,
-            color_scheme="dark",
-        )
-        lctx.add_init_script("localStorage.setItem('b2first_theme', 'dark'); document.documentElement.setAttribute('data-theme', 'dark');")
-        lctx.add_init_script(CURSOR_INIT_JS)
-        lpg = lctx.new_page()
-        lpg.goto(url, wait_until="networkidle")
-        lpg.evaluate(f"document.documentElement.setAttribute('data-theme', 'dark'); document.documentElement.style.zoom = '{APP_ZOOM}';")
-        lpg.wait_for_selector("h1", state="visible", timeout=15000)
-        place_cursor(lpg, 580, 500)
-        lpg.wait_for_timeout(300)
-        rec = start_recording(lctx, lpg, APP_W, APP_H)
-        lpg.wait_for_timeout(300)
-        _smooth_move(lpg, 580, 500, 1340, 420, steps=22, step_ms=18)
-        lpg.mouse.down()
-        lpg.wait_for_timeout(90)
-        lpg.mouse.up()
-        lpg.wait_for_timeout(350)
-        for s in range(1, 20):
-            lpg.evaluate(f"window.scrollTo(0, {int(s * 20)})")
-            lpg.wait_for_timeout(55)
-        lpg.wait_for_timeout(850)
-        meta["clips"]["landing"] = rec.stop_and_save("clip_landing.mp4")
+        if want("landing"):
+            print("[capture] 1/12 Landing page...", flush=True)
+            lctx = browser.new_context(
+                viewport={"width": APP_W, "height": APP_H},
+                device_scale_factor=1,
+                color_scheme="dark",
+            )
+            lctx.add_init_script("localStorage.setItem('b2first_theme', 'dark'); document.documentElement.setAttribute('data-theme', 'dark');")
+            lctx.add_init_script(CURSOR_INIT_JS)
+            lpg = lctx.new_page()
+            lpg.goto(url, wait_until="networkidle")
+            lpg.evaluate(f"document.documentElement.setAttribute('data-theme', 'dark'); document.documentElement.style.zoom = '{APP_ZOOM}';")
+            lpg.wait_for_selector("h1", state="visible", timeout=15000)
+            place_cursor(lpg, 580, 500)
+            lpg.wait_for_timeout(300)
+            rec = start_recording(lctx, lpg, APP_W, APP_H)
+            lpg.wait_for_timeout(300)
+            _smooth_move(lpg, 580, 500, 1340, 420, steps=22, step_ms=18)
+            lpg.mouse.down()
+            lpg.wait_for_timeout(90)
+            lpg.mouse.up()
+            lpg.wait_for_timeout(350)
+            for s in range(1, 20):
+                lpg.evaluate(f"window.scrollTo(0, {int(s * 20)})")
+                lpg.wait_for_timeout(55)
+            lpg.wait_for_timeout(850)
+            meta["clips"]["landing"] = rec.stop_and_save("clip_landing.mp4")
 
         # ------------------------------------------------------------------
         # 2. WRITING: Typing/Pasting 147-word essay live (essay + cursor + Correct visible!)
         # ------------------------------------------------------------------
-        print("[capture] 2/12 Writing — typing 147-word essay...", flush=True)
-        c, pg = open_app_clip(APP_W, APP_H, zoom=APP_ZOOM)
-        pg.evaluate("showView('ia');")
-        pg.select_option("#iaKind", "Essay")
-        scroll_writing_form_into_frame(pg)
-        ta_box = pg.locator("#iaText").bounding_box()
-        btn_box = pg.locator("#iaSubmitBtn").bounding_box()
-        start_cx = ta_box["x"] + 210
-        start_cy = ta_box["y"] + 75
-        place_cursor(pg, start_cx, start_cy)
-        pg.locator("#iaText").focus()
-        pg.wait_for_timeout(100)
-        rec = start_recording(c, pg, APP_W, APP_H)
-        # Immediate click ripple + crisp live typing stream synchronized with the 0->147w HUD counter!
-        pg.evaluate("window.__demoSpawnRipple && window.__demoSpawnRipple(false)")
-        words = DEMO_DRAFT.split(" ")
-        cur_x, cur_y = start_cx, start_cy
-        chunks = [16, 32, 48, 66, 84, 102, 118, 134, len(words)]
-        for idx_c, wi in enumerate(chunks):
-            txt_so_far = DEMO_DRAFT if wi == len(words) else " ".join(words[:wi])
+        if want("wr_type"):
+            print("[capture] 2/12 Writing — typing 147-word essay...", flush=True)
+            c, pg = open_app_clip(APP_W, APP_H, zoom=APP_ZOOM)
+            pg.evaluate("showView('ia');")
+            pg.select_option("#iaKind", "Essay")
+            scroll_writing_form_into_frame(pg)
+            ta_box = pg.locator("#iaText").bounding_box()
+            btn_box = pg.locator("#iaSubmitBtn").bounding_box()
+            start_cx = ta_box["x"] + 210
+            start_cy = ta_box["y"] + 75
+            words = DEMO_DRAFT.split(" ")
+            # Seed opening sentence so essay input is visibly mid-composition right from frame 0
             pg.evaluate(
                 """(val) => {
                     const ta = document.getElementById('iaText');
@@ -853,25 +855,52 @@ def stage_capture():
                         ta.focus();
                         ta.value = val;
                         ta.dispatchEvent(new Event('input', {bubbles: true}));
-                        ta.scrollTop = ta.scrollHeight;
                     }
                 }""",
-                txt_so_far,
+                " ".join(words[:18]),
             )
-            # Keep the large high-contrast cursor visibly gliding across the essay as it types
-            nxt_x = ta_box["x"] + 220 + (idx_c % 3) * 195
-            nxt_y = ta_box["y"] + 78 + min(ta_box["height"] - 110, idx_c * 30)
-            _smooth_move(pg, cur_x, cur_y, nxt_x, nxt_y, steps=6, step_ms=14)
-            cur_x, cur_y = nxt_x, nxt_y
-            pg.wait_for_timeout(120)
-        pg.wait_for_function("() => (document.getElementById('iaWordCount')?.innerText || '').trim() === '147'", timeout=10000)
-        # Glide cursor toward 'Correct it' so essay + cursor + Correct button are all unmistakable
-        _smooth_move(pg, cur_x, cur_y, btn_box["x"] + btn_box["width"] * 0.5 + 140, btn_box["y"] - 48, steps=12, step_ms=15)
-        pg.wait_for_timeout(550)
-        wc_text = pg.locator("#iaWordCount").inner_text().strip()
-        print(f"[capture] Live Writing word count rendered: {wc_text}", flush=True)
-        meta["writing_word_count"] = wc_text
-        meta["clips"]["wr_type"] = rec.stop_and_save("clip_wr_type.mp4")
+            place_cursor(pg, start_cx, start_cy)
+            pg.wait_for_timeout(100)
+            rec = start_recording(c, pg, APP_W, APP_H)
+            # Immediate click ripple + crisp live typing stream synchronized with the 0->147w HUD counter!
+            pg.evaluate("window.__demoSpawnRipple && window.__demoSpawnRipple(false)")
+            cur_x, cur_y = start_cx, start_cy
+            chunks = [38, 62, 84, 106, 126, 139, len(words)]
+            for idx_c, wi in enumerate(chunks):
+                txt_so_far = DEMO_DRAFT if wi == len(words) else " ".join(words[:wi])
+                pg.evaluate(
+                    """(val) => {
+                        const ta = document.getElementById('iaText');
+                        if (ta) {
+                            ta.focus();
+                            ta.value = val;
+                            ta.dispatchEvent(new Event('input', {bubbles: true}));
+                            ta.scrollTop = ta.scrollHeight;
+                        }
+                    }""",
+                    txt_so_far,
+                )
+                # Keep the large high-contrast cursor visibly gliding across the essay as it types
+                nxt_x = ta_box["x"] + 220 + (idx_c % 3) * 195
+                nxt_y = ta_box["y"] + 88 + min(ta_box["height"] - 120, idx_c * 34)
+                _smooth_move(pg, cur_x, cur_y, nxt_x, nxt_y, steps=6, step_ms=14)
+                cur_x, cur_y = nxt_x, nxt_y
+                pg.wait_for_timeout(120)
+            pg.wait_for_function("() => (document.getElementById('iaWordCount')?.innerText || '').trim() === '147'", timeout=10000)
+            # Glide cursor toward 'Correct it' so essay + cursor + Correct button are all unmistakable
+            _smooth_move(pg, cur_x, cur_y, btn_box["x"] + btn_box["width"] * 0.5 + 140, btn_box["y"] - 48, steps=12, step_ms=15)
+            pg.wait_for_timeout(450)
+            wc_text = pg.locator("#iaWordCount").inner_text().strip()
+            print(f"[capture] Live Writing word count rendered: {wc_text}", flush=True)
+            meta["writing_word_count"] = wc_text
+            meta["clips"]["wr_type"] = rec.stop_and_save("clip_wr_type.mp4")
+
+        if only_set == {"wr_type"}:
+            browser.close()
+            with open(META_PATH, "w", encoding="utf-8") as fh:
+                json.dump(meta, fh, indent=2)
+            print(f"[capture] Updated wr_type clip -> {META_PATH}", flush=True)
+            return
 
         # ------------------------------------------------------------------
         # 3. WRITING: Click "Correct it" + Real #iaLoading skeleton state
@@ -2836,10 +2865,11 @@ def stage_render():
 def main():
     parser = argparse.ArgumentParser(description="Build FirstTracker hackathon launch film (v2).")
     parser.add_argument("--stage", choices=["capture", "audio", "render", "all"], default="all")
+    parser.add_argument("--only-clips", nargs="*", default=None, help="Optional subset of clip keys to recapture.")
     args = parser.parse_args()
 
     if args.stage in ("capture", "all"):
-        stage_capture()
+        stage_capture(only_clips=args.only_clips)
     if args.stage in ("audio", "all"):
         stage_audio()
     if args.stage in ("render", "all"):
