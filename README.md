@@ -85,9 +85,10 @@ The plan is deliberately **not** an LLM output. A 12-question diagnostic ranks w
 
 ## Demo
 
-Watch the 89-second walkthrough recorded directly from the live app (**1080p30 H.264**, English voiceover + real AI Writing, Speaking & 3D exam room captures):
+Watch the 54-second launch film recorded directly from the live app (**1080p30 H.264**, 24 cuts, English voiceover + real AI Writing, Speaking & 3D exam room interactions):
 
-- **Video:** [`docs/demo/firsttracker-demo.mp4`](docs/demo/firsttracker-demo.mp4)
+- **Video (v2, primary):** [`docs/demo/firsttracker-demo.mp4`](docs/demo/firsttracker-demo.mp4)
+- **Fallback (v1, 89s):** [`docs/demo/firsttracker-demo-v1.mp4`](docs/demo/firsttracker-demo-v1.mp4)
 - **Shot list, AI credits & reproducible build:** [`docs/DEMO.md`](docs/DEMO.md) · [`docs/demo/build_demo.sh`](docs/demo/build_demo.sh)
 
 ---
