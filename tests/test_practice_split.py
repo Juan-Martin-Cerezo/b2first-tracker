@@ -28,16 +28,21 @@ with sync_playwright() as p:
     pg.evaluate("setLang('en')")
     pg.wait_for_timeout(400)
 
-    # 1. Practice opens on Library first, #partsList lives in #practicePartsModal (no inline <details>), no legacy DOM.
+    # 1. Practice opens directly on the inline part chooser (#practicePartChooser)
+    #    with #practiceLibraryCard hidden and no legacy DOM.
     pg.evaluate("showView('practice')")
-    pg.wait_for_timeout(300)
+    pg.wait_for_function("() => document.querySelector('.view.active')?.id === 'v-practice'", timeout=5000)
     assert pg.evaluate("document.querySelector('.view.active').id") == "v-practice", "Practice is not active"
-    assert pg.evaluate("!!document.querySelector('#v-practice #practiceLibraryCard')"), "#practiceLibraryCard missing"
+    assert pg.evaluate("!!document.querySelector('#v-practice #practicePartChooser')"), "#practicePartChooser missing"
+    assert pg.evaluate("getComputedStyle(document.getElementById('practicePartChooser')).display !== 'none'"), (
+        "#practicePartChooser is not visible"
+    )
+    assert pg.evaluate("document.getElementById('practiceLibraryCard').hidden"), (
+        "#practiceLibraryCard should stay hidden on the Practice hub"
+    )
     assert not pg.evaluate("!!document.getElementById('practicePartsDetails')"), "Legacy #practicePartsDetails <details> still exists"
-    assert pg.evaluate("!!document.querySelector('#practicePartsModal #partsList')"), "#partsList is not in #practicePartsModal"
-    assert pg.evaluate("document.getElementById('practicePartsModal').hidden"), "#practicePartsModal should start hidden"
-    assert pg.eval_on_selector_all("#practicePartsModal #partsList .step", "els => els.length") > 0, (
-        "Practice has no exercise rows"
+    assert pg.eval_on_selector_all("#practicePartChooser button.part-row", "els => els.length") == 17, (
+        "Practice chooser does not list all 17 exam parts"
     )
     for removed in (
         "v-resources", "v-exercises", "v-libros",
@@ -48,23 +53,30 @@ with sync_playwright() as p:
         assert not pg.evaluate(f"!!document.getElementById('{removed}')"), (
             f"Legacy #{removed} still exists in DOM"
         )
-    out["practice"] = {"steps": pg.eval_on_selector_all("#practicePartsModal #partsList .step", "els => els.length")}
+    out["practice"] = {
+        "parts": pg.eval_on_selector_all("#practicePartChooser button.part-row", "els => els.length"),
+        "groups": pg.eval_on_selector_all("#practicePartChooser .ppc-group", "els => els.length"),
+    }
 
-    # 2. Opening Practise by part modal and clicking Start opens the session workspace on Contents.
+    # 2. Clicking #practiceIntentByPart keeps the inline chooser visible (no modal),
+    #    and clicking a part row opens the session workspace on Contents.
     pg.click("#practiceIntentByPart")
-    pg.wait_for_timeout(200)
-    assert pg.evaluate("!document.getElementById('practicePartsModal').hidden"), "#practicePartsModal did not open"
-    pg.click("#partsList .step button[data-action='startPart'][data-i='1']")
-    pg.wait_for_timeout(300)
-    assert pg.evaluate("document.getElementById('practicePartsModal').hidden"), "#practicePartsModal did not close on Start"
+    assert pg.evaluate("document.getElementById('practicePartsModal').hidden"), (
+        "#practicePartsModal should remain hidden when using inline #practicePartChooser"
+    )
+    pg.click("#practicePartChooser button.part-row[data-action='startPart'][data-i='1']")
+    pg.wait_for_function("() => !document.getElementById('sessionWorkspace').hidden", timeout=5000)
     assert pg.evaluate("!document.getElementById('sessionWorkspace').hidden"), "Session workspace did not open"
-    assert pg.evaluate("!document.getElementById('sessionTabContents').hidden"), "Contents tab should start open"
-    assert pg.evaluate("document.getElementById('sessionTabSession').hidden"), "Session tab should start hidden"
+    assert pg.evaluate("!document.getElementById('sessionTabSession').hidden"), "Session tab should start open for R&UE"
+    assert pg.evaluate("document.getElementById('sessionTabContents').hidden"), "Contents tab should start hidden for R&UE"
+    pg.click("#sessionTabContentsBtn")
+    pg.wait_for_function("() => !document.getElementById('sessionTabContents').hidden", timeout=5000)
+    assert pg.evaluate("!document.getElementById('sessionTabContents').hidden"), "Contents tab did not open"
     pg.click("#sessionTabSessionBtn")
-    pg.wait_for_timeout(150)
+    pg.wait_for_function("() => !document.getElementById('sessionTabSession').hidden", timeout=5000)
     assert pg.evaluate("!document.getElementById('sessionTabSession').hidden"), "Session tab did not open"
     pg.click("#sessionTabContentsBtn")
-    pg.wait_for_timeout(250)
+    pg.wait_for_function("() => !document.getElementById('sessionTabContents').hidden", timeout=5000)
     assert pg.evaluate("!document.getElementById('sessionTabContents').hidden"), "Contents tab did not open"
     for node in (
         "exercisesLibraryCard", "exLibSearch", "exLibPaperFilter", "exLibPartFilter",

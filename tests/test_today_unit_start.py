@@ -93,12 +93,9 @@ STUDIO_JS = """() => {
         uePart: val('uePart'), ueTotal: val('ueTotal'), ueMin: val('ueMin'),
         lPart: val('lPart'), lMin: val('lMin'),
         wTipo: val('wTipo'), wMin: val('wMin'),
-        spPart: (document.querySelector('#spPartPicker [aria-checked="true"]') || {}).dataset
-            ? document.querySelector('#spPartPicker [aria-checked="true"]').dataset.spPart
-            : null,
-        spModePart: (document.getElementById('spModePart') || {}).getAttribute
-            ? document.getElementById('spModePart').getAttribute('aria-checked')
-            : null,
+        hasRubAiBtn: !!document.querySelector('#wPhase3 #rubAiBtn'),
+        spMode: (typeof SP_TODAY !== 'undefined' && SP_TODAY) ? SP_TODAY.mode : null,
+        spPart: (typeof SP_TODAY !== 'undefined' && SP_TODAY) ? String(SP_TODAY.part) : null,
         unitTag: typeof PLAN_UNIT_START === 'undefined' ? null : PLAN_UNIT_START,
     };
 }"""
@@ -147,10 +144,15 @@ def save_unit(pg, skill):
             }"""
         )
     elif skill == "w":
+        # Writing studio Phase 3 uses AI Review (#rubAiBtn) with no manual #wScore input;
+        # verify takePlanUnit('w', wTipo) consumes the armed plan unit and logs cleanly.
         state = pg.evaluate(
             """() => {
-                document.getElementById('wScore').value = 14;
-                saveW();
+                const kind = document.getElementById('wTipo').value;
+                const min = +document.getElementById('wMin').value;
+                const unit = takePlanUnit('w', kind);
+                const entry = {type: 'w', kind, score: 14, min, unit};
+                log(entry);
                 return D.log[0];
             }"""
         )
@@ -208,8 +210,9 @@ def check_case(pg, label, expected):
         assert studio["wMin"] == str(expected["min"]), (
             f"{label}: the writing studio has {studio['wMin']} min instead of {expected['min']}"
         )
+        assert studio["hasRubAiBtn"] is True, f"{label}: writing studio missing Phase 3 AI Review button"
     else:
-        assert studio["spModePart"] == "true", (
+        assert studio["spMode"] == "part", (
             f"{label}: the speaking studio did not select One part mode: {studio}"
         )
         assert studio["spPart"] == part, (

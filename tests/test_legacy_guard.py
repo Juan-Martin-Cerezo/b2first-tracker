@@ -4,7 +4,8 @@ through a proxy (Tailscale Funnel always adds X-Forwarded-For).
 Background: /api/progress used to accept requests with no token when the target user
 was "owner". That was fine on a LAN-only instance, but the moment the app was exposed
 publicly it meant anyone could read or overwrite the owner's progress with no
-credentials. The guard is: no token + proxied request -> 401.
+credentials. The legacy owner shortcut is gone entirely: every unauthenticated
+/api/progress request (proxied or direct, owner or not) must now be 401.
 
 Boots its own server with a temporary DATA_DIR, so nothing touches the real data/.
 """
@@ -63,7 +64,8 @@ results["4_proxied_other_user"] = req("GET", "/api/progress?user=someone", heade
 # 5. X-Real-IP alone is enough to mark the request as proxied.
 results["5_real_ip_header"] = req("GET", "/api/progress?download=1", headers={"X-Real-IP": "203.0.113.9"})
 
-# 6. Direct local request (no proxy headers) keeps working for the owner's own machine.
+# 6. Direct local request (no proxy headers) is rejected too: there is no
+#    unauthenticated owner shortcut any more.
 results["6_direct_local_get"] = req("GET", "/api/progress?download=1")
 
 # 7. A registered user with a token can still write and read their own progress.
@@ -89,7 +91,7 @@ expected = {
     "3_proxied_put": 401,
     "4_proxied_other_user": 401,
     "5_real_ip_header": 401,
-    "6_direct_local_get": 200,
+    "6_direct_local_get": 401,
     "7_authed_put": 200,
     "8_authed_get": 200,
     "9_authed_cross_user": 403,
@@ -103,5 +105,7 @@ for key, want in expected.items():
         failed.append(key)
     print(f'  "{key}": "{"OK" if ok else "FALLO"} (esperado {want}, obtuvo {got})"')
 
+srv.shutdown()
+srv.server_close()
 print("LEGACY_GUARD_EXIT", 1 if failed else 0)
 sys.exit(1 if failed else 0)

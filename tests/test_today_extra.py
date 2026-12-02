@@ -92,8 +92,13 @@ with sync_playwright() as p:
     assert before["extraBtn"] is False, (
         f"the rest day still offers an extra session: {before}"
     )
-    assert "next session" not in before["todayText"].lower(), (
-        f"the next-session line is still painted: {before['todayText']!r}"
+    # On rest days the card keeps the honest rest-day status plus compact upcoming/cycle stats
+    # (no invented session row, no extra-session CTA, and #todayAside is hidden).
+    assert pg.evaluate("getComputedStyle(document.getElementById('todayAside')).display === 'none'"), (
+        "rest day should collapse #todayAside into the rest-day card"
+    )
+    assert "next session" in before["todayText"].lower(), (
+        f"the rest-day stats should preview the next planned session: {before['todayText']!r}"
     )
     assert before["practice"]["display"] != "none", (
         f"the rest day does not lead with practice: {before['practice']}"

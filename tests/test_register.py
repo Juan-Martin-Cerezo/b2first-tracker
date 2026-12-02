@@ -50,13 +50,14 @@ assert st_reg == 403 and json.loads(body_reg).get("error") == "registration is c
 out["2_register_403"] = st_reg
 
 # 3. user created via the internal API (the route is closed) -> POST /api/login -> 200 + token
-uid, err = S.register_user("alice", "password123")
+# Passwords now require at least 12 characters (PASSWORD_MIN_LEN).
+uid, err = S.register_user("alice", "alice-password-9")
 assert uid and err is None, f"internal register failed: {uid} {err}"
-st_log, body_log = req(URL, "POST", "/api/login", {"name": "alice", "password": "password123"})
+st_log, body_log = req(URL, "POST", "/api/login", {"name": "alice", "password": "alice-password-9"})
 login1 = json.loads(body_log)
 assert st_log == 200 and login1.get("token"), f"login failed: {st_log} {body_log}"
 tok1 = login1["token"]
-st_log2, body_log2 = req(URL, "POST", "/api/login", {"name": "alice", "password": "password123"})
+st_log2, body_log2 = req(URL, "POST", "/api/login", {"name": "alice", "password": "alice-password-9"})
 tok2 = json.loads(body_log2)["token"]
 out["3_login_200"] = st_log
 
@@ -76,20 +77,20 @@ assert after is not None and after != before and json.loads(after)["log"][0]["ty
 out["5_progress_put_200_and_file_changed"] = st_put
 
 # 6. POST /api/password with wrong current -> 401
-st_pw, body_pw = req(URL, "POST", "/api/password", {"current": "wrong-pass", "next": "newpassword123"}, token=tok1)
+st_pw, body_pw = req(URL, "POST", "/api/password", {"current": "wrong-pass", "next": "new-alice-pass-9"}, token=tok1)
 assert st_pw == 401, f"expected 401 for wrong current, got {st_pw} {body_pw}"
 out["6_password_wrong_current_401"] = st_pw
 
-# 7. POST /api/password with next of 5 chars -> 400
-st_pw2, body_pw2 = req(URL, "POST", "/api/password", {"current": "password123", "next": "short"}, token=tok1)
+# 7. POST /api/password with next of 11 chars (below the 12-char minimum) -> 400
+st_pw2, body_pw2 = req(URL, "POST", "/api/password", {"current": "alice-password-9", "next": "short-pass1"}, token=tok1)
 assert st_pw2 == 400, f"expected 400 for short next, got {st_pw2} {body_pw2}"
 out["7_password_short_next_400"] = st_pw2
 
 # 8. successful change -> 200, old login 401, new login 200, other token invalidated
-st_chg, body_chg = req(URL, "POST", "/api/password", {"current": "password123", "next": "newpassword123"}, token=tok2)
+st_chg, body_chg = req(URL, "POST", "/api/password", {"current": "alice-password-9", "next": "new-alice-pass-9"}, token=tok2)
 assert st_chg == 200 and json.loads(body_chg).get("ok") is True, f"password change failed: {st_chg} {body_chg}"
-st_old, _ = req(URL, "POST", "/api/login", {"name": "alice", "password": "password123"})
-st_new, body_new = req(URL, "POST", "/api/login", {"name": "alice", "password": "newpassword123"})
+st_old, _ = req(URL, "POST", "/api/login", {"name": "alice", "password": "alice-password-9"})
+st_new, body_new = req(URL, "POST", "/api/login", {"name": "alice", "password": "new-alice-pass-9"})
 assert st_old == 401 and st_new == 200, f"old={st_old} new={st_new}"
 fresh = json.loads(body_chg).get("token", "")
 st_me_other, _ = req(URL, "GET", "/api/me", token=tok1)

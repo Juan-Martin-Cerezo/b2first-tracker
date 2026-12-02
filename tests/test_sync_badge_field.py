@@ -5,9 +5,9 @@ The server answers a bad progress document with
 app against a throwaway server, makes it send an oversized string, and checks
 that the badge stops being a mute dot:
 
-  1. Before the bad save the badge is hidden and the state is "saved".
-  2. After it, the state is "invalid", the badge is visible (8 px dot) and both
-     its tooltip and accessible name carry the exact field path.
+  1. Before the bad save the topbar warning pill is hidden and the state is "saved".
+  2. After it, the state is "invalid", the topbar warning pill is visible and
+     the badge's tooltip and accessible name carry the exact field path.
   3. The name is translated, not hard-coded English (es label).
   4. Fixing the value brings the badge back to "saved" and clears the field.
 
@@ -43,12 +43,12 @@ with sync_playwright() as p:
     helpers.login_user(pg, URL, NAME, PASS)
     helpers.dismiss_onboarding(pg)
 
-    # 1. Baseline: the pull succeeded, so the dot stays out of the way.
+    # 1. Baseline: the pull succeeded, so the topbar pill stays out of the way.
     pg.wait_for_function("() => SYNC_STATE === 'ok'", timeout=15000)
     assert pg.evaluate("() => SYNC_STATE") == "ok"
     assert pg.evaluate(
-        "() => document.getElementById('syncBadge').getBoundingClientRect().width < 1"
-    ), "the badge is visible while everything is saved"
+        "() => getComputedStyle(document.getElementById('syncWarnPill')).display === 'none'"
+    ), "the warning pill is visible while everything is saved"
     out["1_baseline"] = {"state": "ok", "hidden": True}
 
     # 2. An oversized string in the document: 422 from the real server.
@@ -65,7 +65,9 @@ with sync_playwright() as p:
                 title: el.getAttribute('title') || '',
                 aria: el.getAttribute('aria-label') || '',
                 cls: el.className,
-                w: r.width, h: r.height
+                w: r.width, h: r.height,
+                pill: getComputedStyle(document.getElementById('syncWarnPill')).display,
+                pillW: document.getElementById('syncWarnPill').getBoundingClientRect().width
             };
         }"""
     )
@@ -74,7 +76,9 @@ with sync_playwright() as p:
     assert "settings.probe_field_501" in badge["title"], badge["title"]
     assert "settings.probe_field_501" in badge["aria"], badge["aria"]
     assert "state-off" in badge["cls"], badge["cls"]
-    assert badge["w"] >= 8 and badge["h"] >= 8, f"badge not visible: {badge['w']}x{badge['h']}"
+    # The badge itself lives inside the account sheet (closed by default); the
+    # main-screen indicator is the topbar warning pill.
+    assert badge["pill"] != "none" and badge["pillW"] > 0, f"warning pill not visible: {badge}"
     assert LONG[:20] not in badge["title"], "the value is shown, not the field name"
 
     # 3. Translated: the same field path inside the Spanish sentence.
@@ -98,12 +102,14 @@ with sync_playwright() as p:
     fixed = pg.evaluate(
         """() => ({
             field: SYNC_INVALID_FIELD,
-            aria: document.getElementById('syncBadge').getAttribute('aria-label') || ''
+            aria: document.getElementById('syncBadge').getAttribute('aria-label') || '',
+            pill: getComputedStyle(document.getElementById('syncWarnPill')).display
         })"""
     )
     out["4_recovered"] = fixed
     assert fixed["field"] == "", fixed["field"]
     assert "settings.probe_field_501" not in fixed["aria"], fixed["aria"]
+    assert fixed["pill"] == "none", f"warning pill still visible: {fixed['pill']}"
 
     assert not page_errors, f"page errors: {page_errors[:3]}"
     browser.close()

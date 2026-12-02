@@ -34,8 +34,8 @@ VIEWPORTS = [
 # English labels are shorter than Spanish: several checks only fail in one of
 # the two, so every page view is measured twice.
 PAGE_VIEWS = [
-    "today", "plan", "log", "stats", "errors", "books",
-    "material", "speaking", "exam", "diagnostic", "practice",
+    "today", "plan", "log", "stats", "errors",
+    "speaking", "exam", "diagnostic", "practice",
 ]
 OVERLAY_VIEWS = ["onboarding", "auth"]
 
@@ -197,24 +197,7 @@ CHECK_JS = r"""
 
 SPEAKING_JS = """
 () => {
-  selectSessionStudio('fri-b');
-  document.getElementById('spkPanel').style.display = 'block';
-  document.getElementById('livePanel').style.display = 'block';
-  renderSpeakingReport({
-    bands: {grammar_vocabulary: 4, discourse_management: 3, pronunciation: null,
-            interactive_communication: null},
-    derived: {pronunciation_source: 'none'},
-    metrics: {wpm: 132, fillers: 7, longest_silence: 2.4, speech_ratio: 0.71},
-    proxies: {initiations: 4, response_latency_ms_p50: 820, question_ratio: 0.3,
-              overlap_ms: 400},
-    worst: [{w: 'thoroughly', score: 42, phoneme: 'θ', phoneme_score: 35},
-            {w: 'entrepreneur', score: 51}],
-    evidence: [{quote: 'Whereas the former illustrates a clear benefit, the latter seems to convey the opposite.',
-                note: 'Good contrast'}],
-    fixes: ['Stress the first syllable in photography.',
-            'Use a fuller range of discourse markers.',
-            'Reduce filler sounds between ideas.']
-  });
+  openUnitSession({skill: 'sp', value: 2, min: 4}, {origin: 'practice', initialTab: 'session'});
 }
 """
 
@@ -235,6 +218,8 @@ def goto_view(pg, name):
 
 def show(pg, view, lang):
     """Put the app in the requested view (and language for page views)."""
+    if view != "speaking" and view not in OVERLAY_VIEWS:
+        pg.evaluate("if (typeof closeSessionStudios === 'function') closeSessionStudios();")
     if view == "today":
         goto_view(pg, "hoy")
     elif view == "plan":
@@ -254,10 +239,9 @@ def show(pg, view, lang):
         pg.evaluate("document.getElementById('%s').scrollIntoView({block:'start'})" % target)
         pg.wait_for_timeout(200)
     elif view == "speaking":
-        goto_view(pg, "hoy")
         pg.evaluate(SPEAKING_JS)
-        pg.wait_for_timeout(200)
-        pg.evaluate("document.getElementById('spkReportPanel').scrollIntoView({block:'center'})")
+        pg.wait_for_function("() => !document.getElementById('sessionWorkspace').hidden", timeout=5000)
+        pg.evaluate("document.getElementById('studioFriB').scrollIntoView({block:'start'})")
         pg.wait_for_timeout(150)
     elif view == "exam":
         goto_view(pg, "exam")

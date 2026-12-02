@@ -216,16 +216,17 @@ check("9_unknown_key_kept",
       f"{st9} {st9g} {body9g[:120]}")
 
 # ---------------------------------------------------------------------------
-# D. Global per-IP limit: 300/min on /api/*, /api/health excluded
+# D. Global per-IP limit: RATE_IP_ANON/min on /api/*, /api/health excluded
 # ---------------------------------------------------------------------------
 S._RATE.clear()
+anon_limit = S.RATE_IP_ANON
 codes10 = []
-for _ in range(301):
+for _ in range(anon_limit + 1):
     st, _b, _h = req("GET", "/api/config")
     codes10.append(st)
-check("10_global_rate_301st_429",
-      codes10[:300] == [200] * 300 and codes10[300] == 429,
-      f"{codes10[:3]}...{codes10[-3:]}")
+check("10_global_rate_anon_429",
+      codes10[:anon_limit] == [200] * anon_limit and codes10[anon_limit] == 429,
+      f"limit={anon_limit} {codes10[:3]}...{codes10[-3:]}")
 st11, body11, _ = req("GET", "/api/health")
 check("11_health_not_counted",
       st11 == 200 and json.loads(body11).get("ok") is True, f"{st11} {body11[:80]}")
@@ -272,10 +273,12 @@ check("13b_password_change_revokes_all",
       f"other={st13m} current={st13c} fresh={st13n}")
 
 # ---------------------------------------------------------------------------
-# F. Password strength: register + password change
+# F. Password strength: register + password change (12-char minimum)
 # ---------------------------------------------------------------------------
 S._RATE.clear()
-st14a, body14a, _ = req("POST", "/api/register", {"name": "policy-user", "password": "password123"})
+# "hardcore1234" is in store.COMMON_PASSWORDS and long enough to reach the
+# common-password check (the 11-char "password123" now fails on length first).
+st14a, body14a, _ = req("POST", "/api/register", {"name": "policy-user", "password": "hardcore1234"})
 st14b, _b14b, _h14b = req("POST", "/api/register", {"name": "policy-user", "password": "correct-horse-9"})
 check("14_password_policy_register",
       st14a == 400 and "common" in json.loads(body14a).get("error", "").lower() and st14b == 200,
@@ -283,7 +286,7 @@ check("14_password_policy_register",
 st14c, _b14c, _h14c = req("POST", "/api/register", {"name": "same-name-user", "password": "same-name-user"})
 check("14b_password_not_username", st14c == 400, f"{st14c}")
 st14d, body14d, _ = req("POST", "/api/password",
-                        {"current": "new-horse-10", "next": "password123"},
+                        {"current": "new-horse-10", "next": "hardcore1234"},
                         token=fresh)
 check("14c_password_change_rejects_common",
       st14d == 400 and "common" in json.loads(body14d).get("error", "").lower(),

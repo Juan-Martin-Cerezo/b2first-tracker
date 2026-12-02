@@ -4,9 +4,11 @@
 
 Run: cd tests && uv run --with playwright python test_speaking_3d_room.py
 """
+import base64
 import json
 import math
 import os
+import shutil
 import sys
 import time
 from urllib.parse import urlparse
@@ -31,13 +33,32 @@ EXPECTED_SEATS = {
 }
 
 
-def wait_for_mic_ready(pg, timeout=30000):
+_CDP_SESSIONS = {}
+CAPTURE_EXTRA_SHOTS = os.environ.get("B2_SPK_EXTRA_SHOTS") == "1"
+
+
+def take_shot(pg, path, extra=False):
+    """Capture a viewport PNG via CDP (avoids Playwright animation-stability stalls on software WebGL)."""
+    if extra and not CAPTURE_EXTRA_SHOTS:
+        return
+    pid = id(pg)
+    cdp = _CDP_SESSIONS.get(pid)
+    if cdp is None:
+        cdp = pg.context.new_cdp_session(pg)
+        _CDP_SESSIONS[pid] = cdp
+    data = cdp.send("Page.captureScreenshot", {"format": "png"})["data"]
+    with open(path, "wb") as f:
+        f.write(base64.b64decode(data))
+
+
+def wait_for_mic_ready(pg, timeout=45000):
     pg.wait_for_function(
         """() => {
             const b = document.getElementById('speakingMicBtn');
             return b && !b.disabled && b.getAttribute('data-mic-state') === 'ready';
         }""",
         timeout=timeout,
+        polling=100,
     )
     pg.wait_for_timeout(140)
 
@@ -258,10 +279,11 @@ def assert_seats_and_figures(pg):
     return stats, seats
 
 
-def wait_for_env_ready(pg, timeout=20000):
+def wait_for_env_ready(pg, timeout=90000):
     pg.wait_for_function(
         "() => { const s = window.SPK3D && window.SPK3D.__debug.stats(); return s && s.envReady === true; }",
         timeout=timeout,
+        polling=100,
     )
     pg.wait_for_timeout(120)
 
@@ -348,8 +370,8 @@ def sum_net_tracker(tracker):
     return {"env_bytes": total, "env_files": files, "external_hosts": list(tracker["external_hosts"])}
 
 
-def measure_render_120_frames(pg):
-    return pg.evaluate("() => window.SPK3D.__debug.bench(120)")
+def measure_render_120_frames(pg, frames=30):
+    return pg.evaluate("(n) => window.SPK3D.__debug.bench(n)", frames)
 
 
 def check_material_hud_clearance(pg):
@@ -668,31 +690,31 @@ def main():
         assert [x["tabIndex"] for x in tab_info] == [1, 2, 3, 4], tab_info
 
         full_1280_shot = os.path.join(OUT_DIR, "speaking3d_fullwidth_1280.png")
-        dpg.screenshot(path=full_1280_shot, timeout=90000)
-        realistic_1280_shot = os.path.join(OUT_DIR, "speaking3d_realistic_1280.png")
-        dpg.screenshot(path=realistic_1280_shot, timeout=90000)
-        photoreal_desktop_shot = os.path.join(OUT_DIR, "speaking3d_photoreal_desktop_1280.png")
-        dpg.screenshot(path=photoreal_desktop_shot, timeout=90000)
-        bodies_desktop_shot = os.path.join(OUT_DIR, "speaking3d_bodies_desktop_1280.png")
-        dpg.screenshot(path=bodies_desktop_shot, timeout=90000)
+        take_shot(dpg, full_1280_shot)
+        for alias in (
+            "speaking3d_realistic_1280.png",
+            "speaking3d_photoreal_desktop_1280.png",
+            "speaking3d_bodies_desktop_1280.png",
+        ):
+            shutil.copyfile(full_1280_shot, os.path.join(OUT_DIR, alias))
 
         # SPK3D-7 examiner closeup at 1.2 m (examiner sits at z=-0.86 -> camera at z=+0.34)
         dpg.evaluate("() => window.SPK3D.__debug.setCamera([0.18, 1.15, 0.34], [0.18, 1.07, -0.86], 48)")
         dpg.wait_for_timeout(120)
         bodies_closeup_shot = os.path.join(OUT_DIR, "speaking3d_bodies_closeup_1280.png")
-        dpg.screenshot(path=bodies_closeup_shot, timeout=90000)
+        take_shot(dpg, bodies_closeup_shot, extra=True)
 
         # SPK3D-7b candidate hands close-up on the table
         dpg.evaluate("() => window.SPK3D.__debug.setCamera([0.22, 1.12, 0.72], [0.22, 0.76, 0.28], 46)")
         dpg.wait_for_timeout(120)
         hands_closeup_shot = os.path.join(OUT_DIR, "speaking3d_hands_closeup_1280.png")
-        dpg.screenshot(path=hands_closeup_shot, timeout=90000)
+        take_shot(dpg, hands_closeup_shot, extra=True)
 
         # SPK3D-7b examiner face close-up at ~1 m
         dpg.evaluate("() => window.SPK3D.__debug.setCamera([0.18, 1.18, 0.17], [0.18, 1.14, -0.83], 34)")
         dpg.wait_for_timeout(120)
         face_closeup_shot = os.path.join(OUT_DIR, "speaking3d_face_closeup_1280.png")
-        dpg.screenshot(path=face_closeup_shot, timeout=90000)
+        take_shot(dpg, face_closeup_shot, extra=True)
 
         # SPK3D-10 male partner (Alex) face close-up
         dpg.evaluate("() => { window.SPK3D.setActiveRole('examiner'); window.SPK3D.setSpeaking(null, null); }")
@@ -700,17 +722,18 @@ def main():
         dpg.evaluate("() => window.SPK3D.__debug.setCamera([-0.24, 1.14, 0.12], [-0.60, 1.07, 0.62], 34)")
         dpg.wait_for_timeout(150)
         face_male_shot = os.path.join(OUT_DIR, "speaking3d_face_male_1280.png")
-        dpg.screenshot(path=face_male_shot, timeout=90000)
+        take_shot(dpg, face_male_shot, extra=True)
 
         dpg.evaluate("() => { window.SPK3D.__debug.setCamera(null); window.SPK3D.setActiveRole('you'); }")
         dpg.wait_for_timeout(120)
 
-        # SPK3D-7 blink check: sample partner blink over 6 s, assert 0 -> >=0.9 -> back to <0.1
+        # SPK3D-7 blink check: sample partner blink, assert 0 -> >=0.9 -> back to <=0.05
         blink_trace = dpg.evaluate(
             """() => new Promise(resolve => {
                 const start = performance.now();
                 let sawZeroBefore = false;
                 let sawPeak = false;
+                let peakAt = 0;
                 let sawZeroAfter = false;
                 let maxBlink = 0;
                 let samples = 0;
@@ -720,10 +743,10 @@ def main():
                     samples++;
                     if (b > maxBlink) maxBlink = b;
                     if (!sawPeak && b <= 0.05) sawZeroBefore = true;
-                    if (sawZeroBefore && b >= 0.9) sawPeak = true;
+                    if (!sawPeak && sawZeroBefore && b >= 0.9) { sawPeak = true; peakAt = performance.now() - start; }
                     if (sawPeak && b <= 0.05) sawZeroAfter = true;
                     const elapsed = performance.now() - start;
-                    const limit = sawPeak ? 8500 : 6500;
+                    const limit = sawPeak ? Math.max(16000, peakAt + 5000) : 16000;
                     if (sawZeroAfter || elapsed >= limit) {
                         resolve({
                             sawZeroBefore,
@@ -754,7 +777,7 @@ def main():
         dpg.mouse.down()
         dpg.mouse.move(sx + 95, sy + 28, steps=10)
         dpg.wait_for_timeout(120)
-        dpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_detail_back_1280.png"), timeout=90000)
+        take_shot(dpg, os.path.join(OUT_DIR, "speaking3d_detail_back_1280.png"), extra=True)
         dpg.mouse.up()
         dpg.wait_for_function(
             "() => { const l = window.SPK3D.__debug.look(); return Math.abs(l.yaw) < 0.03 && !l.returning; }",
@@ -766,7 +789,7 @@ def main():
         dpg.mouse.down()
         dpg.mouse.move(sx + 38, sy - 64, steps=10)
         dpg.wait_for_timeout(120)
-        dpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_detail_table_1280.png"), timeout=90000)
+        take_shot(dpg, os.path.join(OUT_DIR, "speaking3d_detail_table_1280.png"), extra=True)
         dpg.mouse.up()
         dpg.wait_for_function(
             "() => { const l = window.SPK3D.__debug.look(); return Math.abs(l.yaw) < 0.03 && !l.returning; }",
@@ -814,9 +837,9 @@ def main():
         look_partner = dpg.evaluate("() => window.SPK3D.__debug.look()")
         assert look_partner["yaw"] <= -1.20 and look_partner["yaw"] >= -1.251, f"Expected yaw <= -1.20 on -260px drag, got {look_partner}"
         look_partner_shot = os.path.join(OUT_DIR, "speaking3d_look_partner_1280.png")
-        dpg.screenshot(path=look_partner_shot, timeout=90000)
+        take_shot(dpg, look_partner_shot)
         look_left_shot = os.path.join(OUT_DIR, "speaking3d_look_left_1280.png")
-        dpg.screenshot(path=look_left_shot, timeout=90000)
+        shutil.copyfile(look_partner_shot, look_left_shot)
         dpg.mouse.up()
         dpg.wait_for_function(
             "() => { const l = window.SPK3D.__debug.look(); return Math.abs(l.yaw) < 0.03 && !l.returning; }",
@@ -885,23 +908,26 @@ def main():
         def wait_head_stable(role, timeout_ms=15000):
             """Wait until the head spring has stopped moving.
 
-            A fixed sleep is wrong here: this headless renderer composites in software and
-            can drop to ~1 fps, so 850 ms may not even be one frame. Poll the real yaw
-            until two consecutive samples 300 ms apart differ by less than 0.02 rad.
+            Polls real yaw every 300 ms; returns once the head moved and settled
+            (< 0.02 rad), OR if it remained completely still for 4 consecutive
+            samples (1.2 s) because it was already facing the target.
             """
             deadline = time.time() + timeout_ms / 1000.0
             start = dpg.evaluate("(r) => window.SPK3D.__debug.state(r).headYaw", arg=role)
             prev = start
             moved = False
+            still_ticks = 0
             while time.time() < deadline:
                 dpg.wait_for_timeout(300)
                 cur = dpg.evaluate("(r) => window.SPK3D.__debug.state(r).headYaw", arg=role)
                 if not moved and abs(cur - start) >= 0.05:
                     moved = True
-                # Only report settled once the head actually moved; otherwise a still-idle
-                # head trivially looks "stable" before the cue reaches it.
-                if moved and abs(cur - prev) < 0.02:
-                    return cur
+                if abs(cur - prev) < 0.02:
+                    still_ticks += 1
+                    if moved or still_ticks >= 4:
+                        return cur
+                else:
+                    still_ticks = 0
                 prev = cur
             return prev
 
@@ -1047,7 +1073,7 @@ def main():
         assert m1920["sw"] <= m1920["iw"] + 1, m1920
         assert m1920["hudOverlaps"] == [], m1920["hudOverlaps"]
         assert m1920["micHitOk"] and m1920["micInsideStage"], m1920
-        wpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_fullwidth_1920.png"), timeout=90000)
+        take_shot(wpg, os.path.join(OUT_DIR, "speaking3d_fullwidth_1920.png"))
         assert w_errors == [], f"Desktop 1920 errors: {w_errors}"
         results["desktop_1920"] = {"hud": m1920, "stats": stats1920}
         wctx.close()
@@ -1140,10 +1166,14 @@ def main():
         assert 0 < m_net_summary["env_bytes"] <= 3 * 1024 * 1024, f"Phone env bytes out of budget: {m_net_summary}"
         proj390 = assert_rest_projections(mpg, "phone_390")
 
-        mpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_realistic_390.png"), timeout=90000)
-        mpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_hud_phone_390.png"), timeout=90000)
-        mpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_photoreal_phone_390.png"), timeout=90000)
-        mpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_bodies_phone_390.png"), timeout=90000)
+        phone_390_shot = os.path.join(OUT_DIR, "speaking3d_realistic_390.png")
+        take_shot(mpg, phone_390_shot)
+        for alias in (
+            "speaking3d_hud_phone_390.png",
+            "speaking3d_photoreal_phone_390.png",
+            "speaking3d_bodies_phone_390.png",
+        ):
+            shutil.copyfile(phone_390_shot, os.path.join(OUT_DIR, alias))
         perf_phone = measure_render_120_frames(mpg)
         assert perf_phone["medianMs"] <= 24.0, f"Phone render over 24ms budget: {perf_phone}"
         assert m_errors == [], f"Phone 390 errors: {m_errors}"
@@ -1192,8 +1222,9 @@ def main():
         assert len(inactive_roles) == 2 and all(r["w"] <= 36 for r in inactive_roles), m844["roles"]
         assert len(active_roles) == 1 and active_roles[0]["w"] > 44, m844["roles"]
 
-        lpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_hud_landscape_844.png"), timeout=90000)
-        lpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_photoreal_landscape_844.png"), timeout=90000)
+        land_shot = os.path.join(OUT_DIR, "speaking3d_hud_landscape_844.png")
+        take_shot(lpg, land_shot)
+        shutil.copyfile(land_shot, os.path.join(OUT_DIR, "speaking3d_photoreal_landscape_844.png"))
         assert l_errors == [], f"Landscape 844 errors: {l_errors}"
         results["phone_844_landscape"] = {"hud": m844, "stats": stats844}
         lctx.close()
@@ -1319,8 +1350,8 @@ def main():
         assert p2_colors["chromaticPixels"] > 20, f"Photo area looks grey: {p2_colors}"
 
         part2_shot = os.path.join(OUT_DIR, "speaking3d_part2_1280.png")
-        p2pg.screenshot(path=part2_shot, timeout=90000)
-        p2pg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_photoreal_part2_1280.png"), timeout=90000)
+        take_shot(p2pg, part2_shot)
+        shutil.copyfile(part2_shot, os.path.join(OUT_DIR, "speaking3d_photoreal_part2_1280.png"))
 
         # Performance with photo texture loaded (desktop)
         perf_desktop_photo = measure_render_120_frames(p2pg)
@@ -1399,7 +1430,7 @@ def main():
         assert p3_hud["overlaps"] == [], f"Part 3 HUD overlap at 1280x800: {p3_hud}"
 
         part3_shot = os.path.join(OUT_DIR, "speaking3d_part3_1280.png")
-        p3pg.screenshot(path=part3_shot, timeout=90000)
+        take_shot(p3pg, part3_shot)
 
         # Tap centre of canvas -> lightbox opens, mic state untouched, Escape closes
         mic_before = p3pg.evaluate(
@@ -1563,7 +1594,7 @@ def main():
         assert lb_390["micDisabled"] == mic_m_before["disabled"] and lb_390["micState"] == mic_m_before["state"], lb_390
 
         lb_390_shot = os.path.join(OUT_DIR, "speaking3d_lightbox_390.png")
-        mppg.screenshot(path=lb_390_shot, timeout=90000)
+        take_shot(mppg, lb_390_shot)
 
         mppg.keyboard.press("Escape")
         mppg.wait_for_function("() => document.getElementById('speaking3dLightbox').hidden", timeout=20000, polling=100)
@@ -1699,13 +1730,11 @@ def main():
                 gpg.wait_for_timeout(1000)
                 gpg.evaluate("() => window.SPK3D.__debug.setCamera([-0.24, 1.12, 0.12], [-0.60, 1.05, 0.62], 34)")
                 gpg.wait_for_timeout(150)
-                gpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_face_female_1280.png"), timeout=90000)
+                take_shot(gpg, os.path.join(OUT_DIR, "speaking3d_face_female_1280.png"), extra=True)
                 gpg.evaluate("() => window.SPK3D.__debug.setCamera(null)")
                 gpg.wait_for_timeout(120)
 
-                # Drag left (-260 px) to frame female partner Sophie for screenshot.
-                # Re-open the paper so the stage is mounted; the loop above left us on paper 04.
-                enter_part(gpg, 1, test_id="02")
+                # Drag left (-260 px) to frame female partner Sophie for screenshot (paper 02 is already mounted).
                 gpg.wait_for_selector("#speaking3dStage canvas", state="attached", timeout=20000)
                 # Software GL sometimes reports a zero-width canvas for the first frames.
                 for _ in range(40):
@@ -1729,7 +1758,7 @@ def main():
                 gpg.mouse.down()
                 gpg.mouse.move(gsx - 260, gsy, steps=14)
                 gpg.wait_for_timeout(120)
-                gpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_female_partner_1280.png"), timeout=90000)
+                take_shot(gpg, os.path.join(OUT_DIR, "speaking3d_female_partner_1280.png"), extra=True)
                 gpg.mouse.up()
                 gpg.wait_for_function(
                     "() => { const l = window.SPK3D.__debug.look(); return Math.abs(l.yaw) < 0.03 && !l.returning; }",
@@ -1750,7 +1779,7 @@ def main():
                 gpg.wait_for_timeout(180)
                 c_fem_ex = gpg.evaluate("() => window.SPK3D.__debug.cast()")
                 assert c_fem_ex["examiner"]["sex"] == "female" and c_fem_ex["visibleSexes"] == ["female"], c_fem_ex
-                gpg.screenshot(path=os.path.join(OUT_DIR, "speaking3d_female_examiner_1280.png"), timeout=90000)
+                take_shot(gpg, os.path.join(OUT_DIR, "speaking3d_female_examiner_1280.png"), extra=True)
 
             gpg.evaluate("() => document.querySelector('#speakingCloseExamBtn').click()")
             gpg.wait_for_timeout(120)

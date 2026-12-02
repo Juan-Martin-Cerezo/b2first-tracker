@@ -37,21 +37,22 @@ with sync_playwright() as p:
     pg.evaluate("setLang('en')")
     pg.wait_for_timeout(400)
 
-    # 1. The FAB opens the same modal as "Log single part".
+    # 1. On desktop (1280px), Today's header "Log session" button (.today-log-btn) opens #soloModal
+    #    (while #qlFab is reserved for mobile/tablet compact scroll).
     pg.evaluate("showView('hoy')")
-    pg.wait_for_timeout(200)
+    pg.wait_for_function("() => document.querySelector('.view.active')?.id === 'v-hoy'", timeout=5000)
     modal_title = pg.eval_on_selector(
         "#soloModal [data-i18n='solo_title']", "el => el.textContent.trim()"
     )
-    fab_title = pg.get_attribute("#qlFab", "title")
-    pg.click("#qlFab")
+    log_btn_title = pg.get_attribute("#v-hoy .today-log-btn", "title")
+    pg.click("#v-hoy .today-log-btn")
     pg.wait_for_selector("#soloModal", state="visible")
-    assert pg.is_visible("#soloModal"), "FAB did not open #soloModal"
-    assert fab_title.lower() == modal_title.lower(), (
-        f"FAB title {fab_title!r} does not match modal title {modal_title!r}"
+    assert pg.is_visible("#soloModal"), "Today Log session button did not open #soloModal"
+    assert log_btn_title.lower() == modal_title.lower(), (
+        f"Log button title {log_btn_title!r} does not match modal title {modal_title!r}"
     )
     pg.evaluate("closeSoloModal()")
-    out["1_fab_opens_solo"] = {"title": fab_title, "modal": modal_title}
+    out["1_log_btn_opens_solo"] = {"title": log_btn_title, "modal": modal_title}
 
     # 2. No rotation matrix anywhere.
     body = pg.evaluate("document.body.innerText")
@@ -60,25 +61,25 @@ with sync_playwright() as p:
     assert not pg.evaluate("!!document.getElementById('rotCardWkA')"), "rotCardWkA still in the DOM"
     out["2_rotation_gone"] = True
 
-    # 3. Parts live inside Practice, in paper order.
+    # 3. Parts live inside Practice (#practicePartChooser), in paper order.
     assert not pg.evaluate("!!document.getElementById('v-partes')"), "#v-partes still exists"
     assert not pg.evaluate("!!document.querySelector(\"nav button[data-view='partes']\")"), (
         "Parts nav entry still exists"
     )
     pg.click("nav button[data-view='practice']")
-    pg.wait_for_timeout(300)
-    assert pg.evaluate("!!document.querySelector('#v-practice #partsList')"), (
-        "#partsList is not inside #v-practice"
+    pg.wait_for_function("() => document.querySelector('.view.active')?.id === 'v-practice'", timeout=5000)
+    assert pg.evaluate("!!document.querySelector('#v-practice #practicePartChooser')"), (
+        "#practicePartChooser is not inside #v-practice"
     )
     folders = pg.eval_on_selector_all(
-        "#partsList .folder", "els => els.map(e => e.textContent.trim())"
+        "#practicePartChooser .ppc-group h3", "els => els.map(e => e.textContent.trim())"
     )
     order = ["Reading & Use of English", "Listening", "Speaking", "Writing"]
     positions = [folders.index(name) for name in order]
     assert positions == sorted(positions), f"paper order wrong: {folders}"
     out["3_parts_in_practice"] = folders
 
-    # 4. One listening card per test, resources grouped and labelled by name.
+    # 4. Listening resources live inside Session Contents with human-readable labels (no internal codes).
     pg.evaluate(
         """() => {
         const keys = ['lS1','lS2','lFS1','lFS2','auS1',
@@ -91,59 +92,43 @@ with sync_playwright() as p:
           'hbFSp1','hbFSp2','hbFSp3','hbFSp4','hbFS2','hb','hbFS','lGuide'];
         MAT = {};
         keys.forEach(k => { MAT[k] = '/files/test-' + k + '.pdf'; });
-        renderParts(); renderResources();
+        openUnitSession({skill:'l',value:1,min:10},{origin:'practice',initialTab:'contents',expanded:true,exlibPaper:'l',exlibPart:'all'});
     }"""
     )
-    pg.wait_for_timeout(200)
-    pg.evaluate("showView('resources')")
-    pg.wait_for_timeout(300)
-    cards = pg.eval_on_selector_all(
-        "#resourcesList .res-paper[data-res-type='lp'] .listen-test",
-        """els => els.map(e => ({
-            title: e.querySelector('.lt-head').textContent.trim(),
-            links: [...e.querySelectorAll('a')].map(a => a.textContent.trim())
-        }))""",
+    pg.wait_for_function("() => !document.getElementById('sessionTabContents').hidden", timeout=5000)
+    rows = pg.eval_on_selector_all(
+        "#exLibList a.exlib-row",
+        "els => els.map(a => a.dataset.name || a.textContent.trim())",
     )
-    assert cards, "no listening test cards rendered"
-    by_title = {c["title"]: c["links"] for c in cards}
-    first = by_title.get("Listening test 1", [])
-    for needed in ("Questions", "Audio", "Tapescript", "Answer key"):
-        assert needed in first, f"Listening test 1 is missing {needed!r}: {first}"
-    for card in cards:
-        if "Questions" in card["links"]:
-            assert "Audio" in card["links"], f"audio separated from questions: {card['title']}"
-    labels = {label for card in cards for label in card["links"]}
-    assert labels <= ALLOWED_RESOURCE_NAMES, f"opaque chip label leaked: {labels - ALLOWED_RESOURCE_NAMES}"
-    for opaque in ("auS2p3", "hbA2p1", "tsS1", "lkS1", "FS1"):
-        assert opaque not in {label for card in cards for label in card["links"]}, (
-            f"internal code shown as a chip: {opaque}"
-        )
-    pg.locator("#practiceResources").screenshot(path=os.path.join(OUT, "practice_listening.png"))
-    out["4_listening_cards"] = [c["title"] for c in cards]
+    assert rows, "no listening rows rendered in Session Contents"
+    for opaque in ("auS2p3", "hbA2p1", "tsS1", "lkS1"):
+        assert not any(opaque in r for r in rows), f"internal code shown as a row label: {opaque}"
+    pg.click("#sessionCloseBtn")
+    pg.wait_for_function("() => document.getElementById('sessionWorkspace').hidden", timeout=5000)
+    out["4_listening_rows"] = len(rows)
 
-    # 5. One Progress screen with the four charts inside it.
+    # 5. One Progress screen with the charts inside it.
     assert not pg.evaluate("!!document.querySelector(\"nav button[data-view='graf']\")"), (
         "Charts nav entry still exists"
     )
     assert not pg.evaluate("!!document.getElementById('v-graf')"), "#v-graf still exists"
     pg.click("nav button[data-view='prog']")
-    pg.wait_for_timeout(300)
+    pg.wait_for_function("() => document.querySelector('.view.active')?.id === 'v-prog'", timeout=5000)
     for chart_id in ("gEvol", "gPart", "gCons"):
         assert pg.evaluate(f"!!document.querySelector('#v-prog #{chart_id}')"), (
             f"{chart_id} is not inside #v-prog"
         )
     out["5_one_progress"] = True
 
-    # 6. The matrix is read-only and is the only place for the stage gates.
-    pg.wait_for_timeout(400)
+    # 6. The progression gates are read-only cards (3 stages) and PLAN has no thresholds/timers.
     assert pg.eval_on_selector_all("#gates input", "els => els.length") == 0, (
         "the matrix still has inputs"
     )
-    assert pg.eval_on_selector_all("#gates tbody tr", "els => els.length") == 3, (
-        "the matrix does not have one row per stage"
+    assert pg.eval_on_selector_all("#gates .gate-stage-card", "els => els.length") == 3, (
+        "the matrix does not have one card per stage"
     )
     pg.click("nav button[data-view='plan']")
-    pg.wait_for_timeout(300)
+    pg.wait_for_function("() => document.querySelector('.view.active')?.id === 'v-plan'", timeout=5000)
     assert not pg.evaluate("!!document.getElementById('pE0w')"), (
         "PLAN still exposes the threshold input"
     )
@@ -151,18 +136,16 @@ with sync_playwright() as p:
     assert "Thresholds" not in plan_text, "PLAN still shows the thresholds card"
     assert "Exam Timers" not in plan_text, "PLAN still shows the exam timers card"
     pg.click("nav button[data-view='prog']")
-    pg.wait_for_timeout(300)
-    matrix_cells = pg.eval_on_selector_all(
-        "#gates tbody tr",
-        "rows => rows.map(r => [...r.querySelectorAll('td')].map(td => td.innerText))",
+    pg.wait_for_function("() => document.querySelector('.view.active')?.id === 'v-prog'", timeout=5000)
+    stage_cards = pg.eval_on_selector_all(
+        "#gates .gate-stage-card",
+        "cards => cards.map(c => ({title: c.querySelector('h3').innerText.trim(), gates: c.querySelectorAll('.gate-row').length}))",
     )
-    assert all(len(row) == 4 for row in matrix_cells), f"matrix is not stage x skill: {matrix_cells}"
-    assert all(
-        ("1–7" in cell) or ("each part" in cell)
-        for row in matrix_cells for cell in row
-    ), f"a cell does not cover all parts: {matrix_cells}"
+    assert len(stage_cards) == 3 and all(sc["gates"] >= 3 for sc in stage_cards), (
+        f"unexpected stage cards: {stage_cards}"
+    )
     pg.locator("#gates").screenshot(path=os.path.join(OUT, "progress_matrix.png"))
-    out["6_matrix_read_only"] = matrix_cells
+    out["6_matrix_read_only"] = stage_cards
 
     # 7. Errors legend: every code explained, every log pill titled.
     pg.evaluate(

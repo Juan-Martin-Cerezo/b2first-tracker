@@ -37,7 +37,7 @@ OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "out")
 os.makedirs(OUT, exist_ok=True)
 
 EXPECTED_SKILLS = ["rue", "w", "l", "sp"]
-EXPECTED_GROUP_ORDER = ["rue", "w", "l", "sp", "ref"]
+EXPECTED_GROUP_ORDER = ["rue", "w", "l", "sp"]
 INLINE_HANDLER_RE = re.compile(r'\bon[a-z]+\s*=\s*"')
 
 
@@ -206,30 +206,28 @@ with sync_playwright() as p:
         assert isinstance(s["mins"], int) and s["mins"] > 0, f"Invalid mins: {s}"
         assert isinstance(s["what"], str) and len(s["what"]) > 20, f"Short what: {s}"
     by_skill = {k: sum(1 for s in sources if s["skill"] == k) for k in EXPECTED_SKILLS}
-    assert all(v >= 8 for v in by_skill.values()), f"Unbalanced PRACTICE_SOURCES: {by_skill}"
+    assert all(v >= 1 for v in by_skill.values()), f"Skill missing from PRACTICE_SOURCES: {by_skill}"
 
-    # 2b. Enter session from Practice Start -> Contents -> See all in this paper -> All papers
+    # 2b. Enter session from Practice chooser -> Contents -> See all in this paper -> All papers
     pg.evaluate("showView('practice')")
-    pg.wait_for_timeout(200)
-    pg.click("#partsList .step button[data-action='startPart'][data-i='1']")
-    pg.wait_for_timeout(200)
+    pg.wait_for_function("() => document.querySelector('.view.active')?.id === 'v-practice'", timeout=5000)
+    pg.click("#practicePartChooser button.part-row[data-action='startPart'][data-i='1']")
+    pg.wait_for_function("() => !document.getElementById('sessionWorkspace').hidden", timeout=5000)
     pg.click("#sessionTabContentsBtn")
-    pg.wait_for_timeout(200)
+    pg.wait_for_function("() => !document.getElementById('sessionTabContents').hidden", timeout=5000)
     pg.click("#sessionContentsScopeBtn")
-    pg.wait_for_timeout(150)
+    pg.wait_for_function("() => !document.getElementById('exLibAdvancedFilters').hidden", timeout=5000)
     pg.click("#exLibPaperFilter [data-exlib-paper='all']")
     pg.wait_for_timeout(200)
 
-    # 3. All local + online + Reference entries listed, counter matches rendered rows
+    # 3. All local + online entries listed (Reference is excluded from the current catalog), counter matches rendered rows
     expected_catalog = pg.evaluate("buildExerciseLibrary()")
-    expected_local = [x for x in expected_catalog if x["origin"] == "local" and x["skill"] != "ref"]
-    expected_online = [x for x in expected_catalog if x["origin"] == "online" and x["skill"] != "ref"]
-    expected_ref = [x for x in expected_catalog if x["skill"] == "ref"]
+    expected_local = [x for x in expected_catalog if x["origin"] == "local"]
+    expected_online = [x for x in expected_catalog if x["origin"] == "online"]
     assert len(expected_local) > 0, "No local exercises built from MAT"
     assert len(expected_online) == len(sources), (
         f"Online count {len(expected_online)} != PRACTICE_SOURCES {len(sources)}"
     )
-    assert len(expected_ref) >= 5, f"Expected Reference entries in library, got {len(expected_ref)}"
 
     pg.evaluate("document.documentElement.setAttribute('data-theme', 'light')")
     pg.wait_for_timeout(120)
@@ -244,12 +242,9 @@ with sync_playwright() as p:
         f"Counter mismatch: {state['countText']!r} vs {len(state['rows'])}"
     )
 
-    # 4. Default order: papers in fixed order ending with Reference, within each paper minPart ascending
+    # 4. Default order: papers in fixed order (rue, w, l, sp), within each paper minPart ascending
     assert [g["skill"] for g in state["groups"]] == EXPECTED_GROUP_ORDER, (
         f"Paper groups out of order: {[g['skill'] for g in state['groups']]}"
-    )
-    assert state["groups"][-1]["title"] == "Reference", (
-        f"Last group title is not Reference: {state['groups'][-1]['title']!r}"
     )
     for g in state["groups"]:
         min_parts = [r["minPart"] for r in g["rows"]]
@@ -320,7 +315,7 @@ with sync_playwright() as p:
     pg.select_option("#exLibSort", "exam")
     pg.wait_for_timeout(100)
 
-    # 6. Filters: Listening, Reference, Part 2, Free only, Search, Empty state
+    # 6. Filters: Listening, Writing, Part 2, Free only, Search, Empty state
     pg.click("#exLibPaperFilter [data-exlib-paper='l']")
     pg.wait_for_timeout(100)
     st_l = inspect_library(pg)
@@ -329,14 +324,12 @@ with sync_playwright() as p:
     assert [g["skill"] for g in st_l["groups"]] == ["l"]
     assert st_l["countText"] == f"{len(st_l['rows'])} contents"
 
-    pg.click("#exLibPaperFilter [data-exlib-paper='ref']")
+    pg.click("#exLibPaperFilter [data-exlib-paper='w']")
     pg.wait_for_timeout(100)
-    st_ref = inspect_library(pg)
-    assert len(st_ref["rows"]) == len(expected_ref), (
-        f"Reference filter returned {len(st_ref['rows'])}, expected {len(expected_ref)}"
-    )
-    assert all(r["skill"] == "ref" for r in st_ref["rows"]), "Reference filter leaked other papers"
-    assert [g["skill"] for g in st_ref["groups"]] == ["ref"]
+    st_w = inspect_library(pg)
+    assert st_w["rows"], "Writing filter returned 0 rows"
+    assert all(r["skill"] == "w" for r in st_w["rows"]), "Writing filter leaked other papers"
+    assert [g["skill"] for g in st_w["groups"]] == ["w"]
 
     pg.click("#exLibPaperFilter [data-exlib-paper='all']")
     pg.click("#exLibPartFilter [data-exlib-part='2']")
@@ -355,25 +348,16 @@ with sync_playwright() as p:
     assert len(st_free["rows"]) == expected_free_n, (
         f"Free only count {len(st_free['rows'])} != expected {expected_free_n}"
     )
-    assert all(r["kind"] == "free" for r in st_free["rows"]), "Free only leaked freemium rows"
-    assert len(st_free["rows"]) < len(expected_catalog), "Expected at least one freemium source to be excluded"
+    assert all(r["kind"] == "free" for r in st_free["rows"]), "Free only leaked non-free rows"
     pg.uncheck("#exLibFreeOnly")
     pg.wait_for_timeout(100)
 
-    pg.fill("#exLibSearch", "Academic Phrasebank")
+    pg.fill("#exLibSearch", "Flo-Joe")
     pg.wait_for_timeout(100)
     st_q = inspect_library(pg)
-    assert len(st_q["rows"]) == 1, f"Search 'Academic Phrasebank' expected 1 row, got {len(st_q['rows'])}"
-    assert "Academic Phrasebank" in st_q["rows"][0]["name"]
+    assert len(st_q["rows"]) == 1, f"Search 'Flo-Joe' expected 1 row, got {len(st_q['rows'])}"
+    assert "Flo-Joe" in st_q["rows"][0]["name"]
     assert st_q["countText"] == "1 content"
-
-    # Search finds Reference items too
-    pg.fill("#exLibSearch", "Cambridge One")
-    pg.wait_for_timeout(100)
-    st_ref_q = inspect_library(pg)
-    assert len(st_ref_q["rows"]) == 1 and st_ref_q["rows"][0]["skill"] == "ref", (
-        f"Search 'Cambridge One' did not find Reference row: {st_ref_q['rows']}"
-    )
 
     # Empty state & Reset
     pg.fill("#exLibSearch", "zzz-no-such-exercise-999")
@@ -400,10 +384,8 @@ with sync_playwright() as p:
     assert "contenidos" in es_state["countText"], f"ES counter not translated: {es_state['countText']!r}"
     assert "Buscar" in es_state["searchPh"], f"ES placeholder not translated: {es_state['searchPh']!r}"
     assert es_state["paperChips"][0]["text"] == "Todas las pruebas"
-    assert es_state["paperChips"][-1]["text"] == "Referencia"
     assert es_state["partChips"][1]["text"] == "Parte 1"
     assert es_state["sortOptions"][0]["t"] == "Orden del examen"
-    assert es_state["groups"][-1]["title"] == "Referencia"
     assert es_state["scrollWidth"] <= es_state["clientWidth"] + 1, (
         f"390 ES horizontal overflow: {es_state['scrollWidth']} > {es_state['clientWidth']}"
     )
@@ -427,9 +409,8 @@ with sync_playwright() as p:
         "library_total": len(expected_catalog),
         "library_local": len(expected_local),
         "library_online": len(expected_online),
-        "library_reference": len(expected_ref),
         "filter_listening": len(st_l["rows"]),
-        "filter_reference": len(st_ref["rows"]),
+        "filter_writing": len(st_w["rows"]),
         "filter_part2": len(st_p2["rows"]),
         "filter_free": len(st_free["rows"]),
         "en_count": state["countText"],

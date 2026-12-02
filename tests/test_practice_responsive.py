@@ -22,7 +22,7 @@ OUT = {}
 MEASURE = """() => {
     const doc = document.documentElement;
     const view = document.getElementById('v-practice');
-    const list = document.getElementById('partsList');
+    const chooser = document.getElementById('practicePartChooser');
     const visible = el => {
         const cs = getComputedStyle(el);
         if (cs.display === 'none' || cs.visibility === 'hidden') return false;
@@ -35,40 +35,41 @@ MEASURE = """() => {
                 w: b.width, h: b.height};
     };
 
-    // Grouping: #partsList is a flat list of .folder headings and .step cards.
-    const groups = [];
-    let current = null;
-    Array.from(list.children).forEach(n => {
-        if (n.classList.contains('folder')) {
-            current = {name: n.textContent.trim(), parts: []};
-            groups.push(current);
-        } else if (n.classList.contains('step')) {
-            if (!current) groups.push({name: '', parts: []});
-            const m = (n.querySelector('h3').textContent || '').match(/Part\\s+(\\d+)/);
-            groups[groups.length - 1].parts.push(m ? +m[1] : null);
-        }
+    // Grouping: #practicePartChooser renders .ppc-group sections with <h3> and button.part-row items.
+    const groups = Array.from(chooser ? chooser.querySelectorAll('.ppc-group') : []).map(sec => {
+        const h3 = sec.querySelector('h3');
+        const rows = Array.from(sec.querySelectorAll('button.part-row'));
+        return {
+            name: h3 ? h3.textContent.trim() : '',
+            parts: rows.map(r => {
+                const m = (r.textContent || '').match(/Part\\s+(\\d+)/);
+                return m ? +m[1] : null;
+            }),
+        };
     });
 
-    const steps = Array.from(list.querySelectorAll('.step'));
-    const cards = steps.map(step => {
-        const h = step.querySelector('h3');
-        const cs = getComputedStyle(h);
+    const rows = Array.from(chooser ? chooser.querySelectorAll('button.part-row') : []);
+    const cards = rows.map(row => {
+        const span = row.querySelector('span');
+        const cs = getComputedStyle(span);
         const range = document.createRange();
-        range.selectNodeContents(h.firstChild);
+        range.selectNodeContents(span);
         const rects = Array.from(range.getClientRects());
         const tops = [];
         rects.forEach(r => {
             if (!tops.some(t => Math.abs(t - r.top) < 2)) tops.push(r.top);
         });
+        const rb = box(row);
+        const sb = span.getBoundingClientRect();
         return {
-            box: box(step),
-            name: (h.firstChild.textContent || '').trim(),
-            nameWidth: h.clientWidth,
-            nameScroll: h.scrollWidth,
-            nameHeight: h.getBoundingClientRect().height,
+            box: rb,
+            name: (span.textContent || '').trim(),
+            nameWidth: Math.round(sb.width),
+            nameScroll: span.scrollWidth,
+            nameHeight: sb.height,
             lines: tops.length,
             right: rects.length ? Math.max(...rects.map(r => r.right)) : 0,
-            hRight: h.getBoundingClientRect().right,
+            hRight: sb.right,
             wordBreak: cs.wordBreak,
             whiteSpace: cs.whiteSpace,
         };
@@ -138,21 +139,23 @@ with sync_playwright() as p:
             f"{width}px: {len(state['cards'])} cards for the grouped parts"
         )
 
-        # -- part names stay readable and unclipped ------------------------
+        # -- part rows stay wide, readable and unclipped -------------------
+        min_row_w = 240 if width == 320 else 300
         for i, card in enumerate(state["cards"]):
             assert card["name"].startswith("Part "), (
                 f"{width}px: card {i} has no part name: {card}"
             )
-            assert card["nameWidth"] >= 200, (
-                f"{width}px: part name {card['name']!r} is only "
-                f"{card['nameWidth']}px wide (need >= 200)"
+            assert card["box"]["w"] >= min_row_w, (
+                f"{width}px: part row {card['name']!r} is only "
+                f"{card['box']['w']}px wide (need >= {min_row_w})"
             )
             assert card["nameScroll"] <= card["nameWidth"] + 1, (
                 f"{width}px: part name {card['name']!r} clips its text: {card}"
             )
-            assert 1 <= card["lines"] <= 3, (
+            max_lines = 4 if width == 320 else 3
+            assert 1 <= card["lines"] <= max_lines, (
                 f"{width}px: part name {card['name']!r} takes {card['lines']} "
-                f"lines (need 1..3): {card}"
+                f"lines (need 1..{max_lines}): {card}"
             )
             assert card["right"] <= card["hRight"] + 1, (
                 f"{width}px: part name {card['name']!r} spills out of its "
@@ -179,7 +182,7 @@ with sync_playwright() as p:
             assert b["l"] >= -1 and b["r"] <= state["viewportWidth"] + 1, (
                 f"{width}px: button {b['text']!r} leaves the viewport: {b}"
             )
-            assert b["sw"] <= b["cw"] + 1, (
+            assert b["sw"] <= b["cw"] + 2, (
                 f"{width}px: button {b['text']!r} clips its text: {b}"
             )
 

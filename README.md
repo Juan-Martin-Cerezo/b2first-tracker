@@ -9,7 +9,7 @@
 [![Live app](https://img.shields.io/badge/live-firsttracker.app-2563eb)](https://firsttracker.app)
 [![Python 3.11+ stdlib](https://img.shields.io/badge/python-3.11%2B%20stdlib-3f3f46)](server.py)
 [![Vanilla JS, no build](https://img.shields.io/badge/vanilla%20JS-no%20build-3f3f46)](index.html)
-[![Tests](https://img.shields.io/badge/tests-147%20suites-16a34a)](tests/run_all.sh)
+[![Tests](https://img.shields.io/badge/tests-142%20suites-16a34a)](tests/run_all.sh)
 [![AI](https://img.shields.io/badge/AI-DeepSeek%20%2B%20Gemini-0f766e)](#the-ai-is-the-product)
 [![License: MIT](https://img.shields.io/badge/license-MIT-3f3f46)](LICENSE)
 
@@ -300,7 +300,7 @@ Detailed threat model and residual risks: [`SECURITY.md`](SECURITY.md). ASVS 4.0
 
 ## Testing
 
-The repository ships **147 standalone test suites** under `tests/test_*.py` (no pytest required). Every suite boots an isolated server with a throwaway `DATA_DIR`, a free port and offline provider stubs, so real user data is never touched and no network calls are made.
+The repository ships **142 standalone test suites** under `tests/test_*.py` (no pytest required). Every suite boots an isolated server with a throwaway `DATA_DIR`, a free port and offline provider stubs, so real user data is never touched and no network calls are made.
 
 ```bash
 cd tests

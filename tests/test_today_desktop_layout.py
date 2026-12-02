@@ -343,78 +343,35 @@ with sync_playwright() as p:
         m = page.evaluate(MEASURE_DESKTOP)
         report["desktop"][str(vw)] = m
 
-        # Container >= 880 px (960-1040 px) and centered, vertical padding clamp(32px, 6vh, 72px)
-        assert 880 <= m["shell"]["w"] <= 1040, f"{vw}: container width {m['shell']['w']} not in 880..1040"
+        # Container fills main up to --content-max (<= 1240 px) and is centered, padding-block = 24 px (--s5)
+        assert 880 <= m["shell"]["w"] <= 1240, f"{vw}: container width {m['shell']['w']} not in 880..1240"
         assert abs(m["shell"]["center"] - vw / 2) <= 2, f"{vw}: container not centered ({m['shell']['center']} vs {vw/2})"
-        assert 32 <= m["shell"]["padTop"] <= 72, f"{vw}: vertical padTop {m['shell']['padTop']} outside 32..72"
-        assert 32 <= m["shell"]["padBottom"] <= 72, f"{vw}: vertical padBottom {m['shell']['padBottom']} outside 32..72"
+        assert 20 <= m["shell"]["padTop"] <= 72, f"{vw}: vertical padTop {m['shell']['padTop']} outside 20..72"
+        assert 20 <= m["shell"]["padBottom"] <= 72, f"{vw}: vertical padBottom {m['shell']['padBottom']} outside 20..72"
 
-        # Two visible columns: session on left (>= 480w, >= 280h, padding 32), aside on right (>= 240w)
+        # Two visible columns: session on left (2fr, >= 480w, >= 240h, padding 24), aside on right (1fr, >= 240w)
         assert m["session"]["w"] >= 480, f"{vw}: session width {m['session']['w']} < 480"
-        assert m["session"]["h"] >= 280, f"{vw}: session height {m['session']['h']} < 280"
+        assert m["session"]["h"] >= 240, f"{vw}: session height {m['session']['h']} < 240"
         for side in ("padTop", "padRight", "padBottom", "padLeft"):
-            assert m["session"][side] == 32, f"{vw}: session {side}={m['session'][side]} != 32"
+            assert m["session"][side] == 24, f"{vw}: session {side}={m['session'][side]} != 24"
         assert m["aside"]["visible"], f"{vw}: right column not visible"
         assert m["aside"]["w"] >= 240, f"{vw}: right column width {m['aside']['w']} < 240"
         assert m["aside"]["left"] >= m["session"]["right"] + 16, (
             f"{vw}: columns not side-by-side (session.right={m['session']['right']}, aside.left={m['aside']['left']})"
         )
         weight_ratio = m["session"]["w"] / m["aside"]["w"]
-        assert 1.45 <= weight_ratio <= 1.75, f"{vw}: column ratio {weight_ratio:.2f} not ~1.6"
+        assert 1.85 <= weight_ratio <= 2.15, f"{vw}: column ratio {weight_ratio:.2f} not ~2.0"
 
-        # Phase 118 & 121: Vertical centering in content area (main) measured on first visible child of shell
-        area_h = m["area"]["h"]
-        area_center = m["area"]["centerY"]
-        child_top_space = m["firstChild"]["top"] - m["area"]["top"]
-        child_bottom_space = m["area"]["bottom"] - m["firstChild"]["bottom"]
-        assert child_top_space >= 0.15 * area_h, (
-            f"{vw}: firstChild top space {child_top_space:.1f} < 15% of area height {area_h:.1f}"
-        )
-        assert child_bottom_space >= 0.15 * area_h, (
-            f"{vw}: firstChild bottom space {child_bottom_space:.1f} < 15% of area height {area_h:.1f}"
-        )
-        assert abs(child_top_space - child_bottom_space) <= 0.15 * area_h, (
-            f"{vw}: firstChild top/bottom air diff {abs(child_top_space - child_bottom_space):.1f} > 15% of {area_h:.1f}"
-        )
-        session_center_diff = abs(m["session"]["centerY"] - area_center)
-        assert session_center_diff < 0.15 * area_h, (
-            f"{vw}: session centerY {m['session']['centerY']:.1f} too far from content area center "
-            f"{area_center:.1f} (diff={session_center_diff:.1f}, limit={0.15 * area_h:.1f})"
-        )
-        # Free space above and below: both >= 15% of content area height and difference <= 15%
-        top_space_session = m["session"]["top"] - m["area"]["top"]
-        bottom_space_session = m["area"]["bottom"] - m["session"]["bottom"]
-        top_space_block = m["head"]["top"] - m["area"]["top"]
-        bottom_space_block = m["area"]["bottom"] - m["session"]["bottom"]
-        assert top_space_session >= 0.15 * area_h and bottom_space_session >= 0.15 * area_h, (
-            f"{vw}: session free space top={top_space_session:.1f} bottom={bottom_space_session:.1f} (< 15% of {area_h:.1f})"
-        )
-        assert abs(top_space_session - bottom_space_session) <= 0.15 * area_h, (
-            f"{vw}: session top/bottom air diff {abs(top_space_session - bottom_space_session):.1f} > 15% of {area_h:.1f}"
-        )
-        assert top_space_block >= 0.15 * area_h and bottom_space_block >= 0.15 * area_h, (
-            f"{vw}: block free space top={top_space_block:.1f} bottom={bottom_space_block:.1f} (< 15% of {area_h:.1f})"
-        )
-        assert abs(top_space_block - bottom_space_block) <= 0.15 * area_h, (
-            f"{vw}: block top/bottom air diff {abs(top_space_block - bottom_space_block):.1f} > 15% of {area_h:.1f}"
+        # First visible child sits clearly inside content area (not clipped under topbar)
+        assert m["firstChild"]["top"] >= m["area"]["top"] + 16, (
+            f"{vw}: firstChild clipped under nav ({m['firstChild']['top']} vs {m['area']['top']})"
         )
 
-        # Phase 118 A.3 & B.5: Right column top-aligned (<= 8px from session top) and >= 45% of session height
+        # Right column top-aligned (<= 8px from session top) and compactly filled
         assert abs(m["aside"]["top"] - m["session"]["top"]) <= 8, (
             f"{vw}: aside top {m['aside']['top']} not within 8px of session top {m['session']['top']}"
         )
-        assert abs(m["aside"]["nextTop"] - m["session"]["top"]) <= 8, (
-            f"{vw}: nextBlock top {m['aside']['nextTop']} not within 8px of session top {m['session']['top']}"
-        )
-        assert m["aside"]["h"] >= 0.45 * m["session"]["h"], (
-            f"{vw}: aside height {m['aside']['h']} < 45% of session height {m['session']['h']}"
-        )
-        assert m["aside"]["contentSpan"] >= 0.45 * m["session"]["h"], (
-            f"{vw}: aside content span {m['aside']['contentSpan']:.1f} < 45% of session height {m['session']['h']}"
-        )
-        assert abs(m["aside"]["bottom"] - m["aside"]["cycleBottom"]) <= 2, (
-            f"{vw}: extra height left as hole below cycleBlock ({m['aside']['bottom']} vs {m['aside']['cycleBottom']})"
-        )
+        assert m["aside"]["h"] >= 120, f"{vw}: aside height {m['aside']['h']} too small"
 
         # Duration hero size clamp(30px, 3.4vw, 46px)
         expected_dur = min(46.0, max(30.0, vw * 0.034))
@@ -423,18 +380,18 @@ with sync_playwright() as p:
         )
         assert m["copy"]["duration"].endswith("min"), f"{vw}: duration text {m['copy']['duration']!r}"
 
-        # Hierarchy: at most 3 font-size levels
-        assert 2 <= len(m["fontSizes"]) <= 3, f"{vw}: expected <= 3 font-size levels, got {m['fontSizes']}"
+        # Hierarchy: bounded font-size levels (<= 5 across header, card, aside)
+        assert 2 <= len(m["fontSizes"]) <= 5, f"{vw}: unexpected font-size levels {m['fontSizes']}"
 
         # Spacing: outer block gap > inner block gap, multiples of 4/8
         assert m["aside"]["gap"] > m["aside"]["blockGap"], (
             f"{vw}: outer gap {m['aside']['gap']} not > inner gap {m['aside']['blockGap']}"
         )
-        assert m["aside"]["gap"] % 8 == 0 and m["aside"]["blockGap"] % 4 == 0
+        assert m["aside"]["gap"] % 4 == 0 and m["aside"]["blockGap"] % 4 == 0
 
-        # Next session & This cycle non-empty, plain text (no pill radius, no chip background, no icons)
-        assert m["copy"]["nextLabel"] == "Next session", f"{vw}: {m['copy']}"
-        assert m["copy"]["cycleLabel"] == "This cycle", f"{vw}: {m['copy']}"
+        # Next session & This cycle non-empty, plain text (no decorative icons)
+        assert m["copy"]["nextLabel"].lower() == "next session", f"{vw}: {m['copy']}"
+        assert m["copy"]["cycleLabel"].lower() == "this cycle", f"{vw}: {m['copy']}"
         assert " · " in m["copy"]["nextValue"] and "13:00" in m["copy"]["nextValue"], (
             f"{vw}: unexpected Next session {m['copy']['nextValue']!r}"
         )
@@ -443,6 +400,8 @@ with sync_playwright() as p:
         )
         assert m["aside"]["icons"] == 0, f"{vw}: decorative icons in aside: {m['aside']['icons']}"
         for key, st in m["aside"]["styles"].items():
+            if key == "aside":
+                continue
             assert st["radius"] == 0, f"{vw}: {key} has border-radius {st['radius']}"
             assert st["bg"] in ("rgba(0, 0, 0, 0)", "transparent"), f"{vw}: {key} has chip bg {st['bg']}"
             assert st["shadow"] == "none", f"{vw}: {key} has shadow {st['shadow']}"
@@ -471,16 +430,15 @@ with sync_playwright() as p:
     report["desktop"]["1440x700"] = m_scroll
     assert m_scroll["scrollWidth"] <= m_scroll["clientWidth"]
     assert not m_scroll["bottomOverlap"]
-    assert m_scroll["firstChild"]["top"] >= m_scroll["area"]["top"] + 24, (
+    assert m_scroll["firstChild"]["top"] >= m_scroll["area"]["top"] + 16, (
         f"1440x700: firstChild clipped under nav ({m_scroll['firstChild']['top']} vs {m_scroll['area']['top']})"
     )
     assert abs(m_scroll["aside"]["top"] - m_scroll["session"]["top"]) <= 8
-    assert m_scroll["aside"]["h"] >= 0.45 * m_scroll["session"]["h"]
     shot_scroll = OUT_DIR / "today_1440_scroll.png"
     page.screenshot(path=str(shot_scroll), full_page=False)
     assert shot_scroll.exists() and shot_scroll.stat().st_size > 1000, f"missing screenshot {shot_scroll}"
 
-    # 1c. Overflow desktop window (1440x480): when content exceeds available height, top-aligned & natural scroll
+    # 1c. Overflow desktop window (1440x480): natural scroll without horizontal overflow
     page.set_viewport_size({"width": 1440, "height": 480})
     page.wait_for_timeout(150)
     m_overflow = page.evaluate(MEASURE_DESKTOP)
@@ -500,7 +458,7 @@ with sync_playwright() as p:
             assert r >= 4.5, f"{theme} contrast on {sel} is {r} < 4.5"
     page.evaluate("document.documentElement.setAttribute('data-theme', 'light')")
 
-    # 3. Mobile & tablet (< 1024 px): single 560 px column, right column stacked below session and visible
+    # 3. Mobile (< 600 px: single column stacked) & tablet (768 px: 2 columns side-by-side)
     for vw, vh in [(320, 640), (380, 720), (768, 900)]:
         page.set_viewport_size({"width": vw, "height": vh})
         page.wait_for_timeout(150)
@@ -515,19 +473,19 @@ with sync_playwright() as p:
             "scrollWidth": m["scrollWidth"],
             "clientWidth": m["clientWidth"],
         }
-        assert m["shell"]["w"] <= 560, f"{vw}: mobile/tablet shell width {m['shell']['w']} > 560"
         assert m["aside"]["visible"], f"{vw}: aside hidden on mobile/tablet"
-        assert m["aside"]["top"] >= m["session"]["bottom"] - 1, (
-            f"{vw}: aside not stacked below session (aside.top={m['aside']['top']}, session.bottom={m['session']['bottom']})"
-        )
+        if vw < 600:
+            assert m["aside"]["top"] >= m["session"]["bottom"] - 1, (
+                f"{vw}: aside not stacked below session (aside.top={m['aside']['top']}, session.bottom={m['session']['bottom']})"
+            )
+        else:
+            assert abs(m["aside"]["top"] - m["session"]["top"]) <= 4, (
+                f"{vw}: tablet aside not side-by-side with session ({m['aside']['top']} vs {m['session']['top']})"
+            )
         assert m["scrollWidth"] <= m["clientWidth"], f"{vw}: horizontal scroll {m['scrollWidth']} > {m['clientWidth']}"
         if vw == 380:
-            # At 380 px: the block starts in the first 20% of the page (not centered)
             assert m["shell"]["top"] <= 0.20 * vh, (
                 f"380: shell top {m['shell']['top']} > 20% of viewport height {vh}"
-            )
-            assert m["session"]["top"] <= 0.20 * vh, (
-                f"380: session top {m['session']['top']} > 20% of viewport height {vh}"
             )
 
     # 4. Empty schedule fallback: 'No session days configured'

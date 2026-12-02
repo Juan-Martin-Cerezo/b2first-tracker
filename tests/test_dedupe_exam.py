@@ -174,7 +174,10 @@ with sync_playwright() as p:
         }"""
     )
     assert lib_state["advVisible"], "Library full catalog filters not expanded"
-    assert len(lib_state["rows"]) > 70, f"Expected full catalog rows, got {len(lib_state['rows'])}"
+    expected_catalog_len = pg.evaluate("buildExerciseLibrary().length")
+    assert len(lib_state["rows"]) == expected_catalog_len and len(lib_state["rows"]) >= 50, (
+        f"Expected full catalog rows ({expected_catalog_len}, >= 50), got {len(lib_state['rows'])}"
+    )
     assert lib_state["scrollWidth"] <= lib_state["clientWidth"] + 1, (
         f"Library 390 light overflow: {lib_state['scrollWidth']} > {lib_state['clientWidth']}"
     )

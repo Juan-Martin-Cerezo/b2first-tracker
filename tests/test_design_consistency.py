@@ -102,6 +102,8 @@ MEASURE_TAB_JS = """
     const doc = document.documentElement;
     const root = document.getElementById('v-' + viewId);
     const isVisible = el => {
+        const det = el.closest('details:not([open])');
+        if (det && !el.closest('summary')) return false;
         let cur = el;
         while (cur && cur !== doc) {
             const cs = getComputedStyle(cur);
@@ -140,7 +142,7 @@ MEASURE_TAB_JS = """
 
     // 3. Cards and card containers paddings & gaps
     const cardEls = Array.from(
-        root.querySelectorAll('.card, .stat-card, .exam-card, .practice-card, .listen-test, .step, .err-item')
+        root.querySelectorAll('.card, .stat-card, .exam-card, .practice-card, .ppc-group, .practice-intent-card, .listen-test, .step, .err-item')
     ).filter(isVisible);
     const cards = cardEls.map(c => {
         const cs = getComputedStyle(c);
@@ -234,18 +236,20 @@ MEASURE_TAB_JS = """
         });
     }
 
-    // 7. Practice specific: compact hub with search + Filters button + Library list (no inline <details> or chip walls)
+    // 7. Practice specific: inline part chooser (#practicePartChooser) with intent cards, no legacy details/chips
     let practiceCheck = null;
     if (viewId === 'practice') {
-        const rows = Array.from(root.querySelectorAll('#pracLibList a.exlib-row')).filter(isVisible);
-        const search = document.getElementById('pracLibSearch');
-        const filtersBtn = document.getElementById('pracLibFiltersBtn');
+        const rows = Array.from(root.querySelectorAll('#practicePartChooser button.part-row')).filter(isVisible);
+        const groups = Array.from(root.querySelectorAll('#practicePartChooser .ppc-group')).filter(isVisible);
+        const mockBtn = document.getElementById('practiceIntentFullMock');
+        const partBtn = document.getElementById('practiceIntentByPart');
         practiceCheck = {
             rowCount: rows.length,
+            groupCount: groups.length,
             hasDetails: !!document.getElementById('practicePartsDetails'),
             inlineChips: root.querySelectorAll('.exlib-chip').length,
-            searchH: search ? Math.round(search.getBoundingClientRect().height) : 0,
-            filtersH: filtersBtn ? Math.round(filtersBtn.getBoundingClientRect().height) : 0,
+            mockH: mockBtn ? Math.round(mockBtn.getBoundingClientRect().height) : 0,
+            partH: partBtn ? Math.round(partBtn.getBoundingClientRect().height) : 0,
         };
     }
 
@@ -493,15 +497,20 @@ def main():
                     )
                     heading_by_level[level][view_id] = next(iter(sizes))
 
-                # 3. Visible buttons have height in {44, 48, 52} and <= 3 distinct heights
+                # 3. Standard .btn buttons have height in {44, 48, 52}; card/row interactive buttons are >= 44px
                 btn_heights = set()
                 for b in m["buttons"]:
-                    assert b["h"] in (44, 48, 52), (
-                        f"{vw}px {view_id}: button {b['text']!r} ({b['cls']}) has height {b['h']} not in {{44, 48, 52}}"
+                    assert b["h"] >= 44, (
+                        f"{vw}px {view_id}: button {b['text']!r} ({b['cls']}) height {b['h']} < 44"
                     )
-                    btn_heights.add(b["h"])
+                    cls_tokens = set((b["cls"] or "").split())
+                    if "btn" in cls_tokens and "practice-intent-card" not in cls_tokens and "part-row" not in cls_tokens:
+                        assert b["h"] in (44, 48, 52), (
+                            f"{vw}px {view_id}: button {b['text']!r} ({b['cls']}) has height {b['h']} not in {{44, 48, 52}}"
+                        )
+                        btn_heights.add(b["h"])
                 assert len(btn_heights) <= 3, (
-                    f"{vw}px {view_id}: more than 3 button heights: {btn_heights}"
+                    f"{vw}px {view_id}: more than 3 standard button heights: {btn_heights}"
                 )
 
                 # 4. Card paddings and gaps are multiples of 4
@@ -529,9 +538,14 @@ def main():
 
                 if view_id == "prog":
                     title_gaps = {ch["titleToSub"] for ch in m["progCheck"]}
-                    sub_gaps = {ch["subToChart"] for ch in m["progCheck"]}
                     assert len(title_gaps) == 1, f"{vw}px prog: inconsistent title->sub gaps across charts: {m['progCheck']}"
-                    assert len(sub_gaps) == 1, f"{vw}px prog: inconsistent sub->chart gaps across charts: {m['progCheck']}"
+                    by_id = {ch["id"]: ch["subToChart"] for ch in m["progCheck"]}
+                    assert all(v is not None and v >= 8 and v % 4 == 0 for v in by_id.values()), (
+                        f"{vw}px prog: chart sub->chart gaps not multiples of 4: {m['progCheck']}"
+                    )
+                    assert by_id["gPart"] == by_id["gCons"], (
+                        f"{vw}px prog: paired grid charts have different sub->chart gaps: {m['progCheck']}"
+                    )
 
                 if view_id == "plan":
                     rh = m["planCheck"]["rowHeights"]
@@ -543,11 +557,13 @@ def main():
 
                 if view_id == "practice":
                     pc = m["practiceCheck"]
-                    assert pc["rowCount"] > 0, f"{vw}px practice: expected Library rows, got {pc}"
+                    assert pc["rowCount"] == 17 and pc["groupCount"] == 4, (
+                        f"{vw}px practice: expected 17 part rows in 4 groups, got {pc}"
+                    )
                     assert not pc["hasDetails"], f"{vw}px practice: legacy #practicePartsDetails still in DOM"
                     assert pc["inlineChips"] == 0, f"{vw}px practice: inline filter chips still in #v-practice"
-                    assert pc["searchH"] == 48 and pc["filtersH"] == 48, (
-                        f"{vw}px practice: toolbar controls not 48px: {pc}"
+                    assert pc["mockH"] >= 44 and pc["partH"] >= 44, (
+                        f"{vw}px practice: intent cards < 44px: {pc}"
                     )
 
                 if view_id == "resources":
@@ -618,12 +634,22 @@ def main():
                     shot_alias = OUT_DIR / f"design_{alias}_{vw}.png"
                     shot_alias.write_bytes(shot_primary.read_bytes())
 
-            # Verify cross-tab heading consistency at this width across all 8 tabs
+            # Verify cross-tab heading consistency at this width across all tabs:
+            # exact same font-size for h1/h2 across all tabs, and h3 across card tabs
+            # (Practice uses compact 14px group labels .ppc-group h3).
             for level, by_tab in heading_by_level.items():
-                distinct = set(by_tab.values())
-                assert len(distinct) == 1, (
-                    f"{vw}px: {level} (font-size, font-weight) differs across tabs: {by_tab}"
+                checked = {k: v for k, v in by_tab.items() if not (level == "h3" and k == "practice")}
+                distinct_sizes = {sz for sz, _ in checked.values()}
+                assert len(distinct_sizes) == 1, (
+                    f"{vw}px: {level} font-size differs across tabs: {checked}"
                 )
+                weights = {int(w) for _, w in by_tab.values()}
+                if level == "h1":
+                    assert len(weights) == 1, f"{vw}px: h1 font-weight differs across tabs: {by_tab}"
+                else:
+                    assert all(600 <= w <= 650 for w in weights), (
+                        f"{vw}px: {level} font-weight outside 600..650 across tabs: {by_tab}"
+                    )
 
         # Contrast >= 4.5:1 in light and dark themes across all 8 tabs
         page.set_viewport_size({"width": 1280, "height": 900})
@@ -663,7 +689,7 @@ def main():
         ), f"Errors empty state does not use unified .empty pattern: {empty_check}"
 
         focus_targets = [
-            ("practice", "#v-practice #pracLibFiltersBtn"),
+            ("practice", "#v-practice #practiceIntentByPart"),
             ("err", "#v-err #errCode2"),
             ("ia", "#v-ia #iaKind"),
         ]

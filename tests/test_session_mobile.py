@@ -55,23 +55,16 @@ def seed_mat_if_empty(pg):
 
 
 def open_practice_part(pg, skill_type, part_num):
-    """Open Practice -> By part -> click Start for the matching PARTS entry."""
+    """Open Practice -> inline part chooser -> click the matching PARTS row."""
     pg.click("nav button[data-view='practice']")
-    pg.wait_for_timeout(200)
-    pg.evaluate(
-        """() => {
-            const det = document.getElementById('practicePartsDetails');
-            if (det && !det.open) det.open = true;
-        }"""
-    )
-    pg.wait_for_timeout(150)
+    pg.wait_for_function("() => document.querySelector('.view.active')?.id === 'v-practice'", timeout=5000)
     idx = pg.evaluate(
         """([tp, num]) => PARTS.findIndex(p => p.type === tp && Number(p.n) === Number(num))""",
         [skill_type, part_num],
     )
     assert idx >= 0, f"PARTS entry not found for type={skill_type} n={part_num}"
-    pg.click(f"#partsList .step button[data-action='startPart'][data-i='{idx}']")
-    pg.wait_for_timeout(250)
+    pg.click(f"#practicePartChooser button.part-row[data-action='startPart'][data-i='{idx}']")
+    pg.wait_for_function("() => !document.getElementById('sessionWorkspace').hidden", timeout=5000)
 
 
 def check_mobile_geometry(pg, label):

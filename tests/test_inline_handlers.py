@@ -80,7 +80,7 @@ def source_dom0_targets():
     found = []
     pattern = re.compile(
         r"\.on(?:click|change|input|submit|blur|focus|keydown|keyup|error|load|"
-        r"ended|start|end|message|open|close)\s*=\s*([A-Za-z_$][\w$]*)\s*;"
+        r"ended|start|end|message|open|close)\s*=\s*(?!(?:null|true|false|this)\b)([A-Za-z_$][\w$]*)\s*;"
     )
     for m in pattern.finditer(src):
         found.append({

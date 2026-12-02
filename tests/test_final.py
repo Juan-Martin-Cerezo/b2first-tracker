@@ -3,8 +3,8 @@ from playwright.sync_api import sync_playwright
 from helpers import isolated_server, login_owner
 
 URL = isolated_server() + "/"
-# Views hidden behind the "More" button in the mobile bottom nav (5 + More)
-HIDDEN_VIEWS = {"err", "libros", "ia", "diag"}
+# Views hidden behind the "More" button in the mobile bottom nav (4 + More)
+HIDDEN_VIEWS = {"plan", "err", "ia"}
 # Charts and Parts no longer have tabs: charts live in Progress and the parts
 # catalogue lives inside Practice.
 ALL_VIEWS = ["hoy", "practice", "exam", "prog", "plan", "err", "ia", "diag"]
@@ -17,14 +17,17 @@ def goto_view(pg, name):
     the onboarding), so the test falls back to showView() instead of failing on a
     button that is deliberately gone.
     """
-    if name in HIDDEN_VIEWS:
-        pg.evaluate("document.getElementById('navMoreBtn').click()")
-        pg.wait_for_timeout(80)
-    if pg.evaluate(f"!!document.querySelector(\"nav button[data-view='{name}']\")"):
+    if name in HIDDEN_VIEWS and pg.evaluate(f"!!document.querySelector(\"#moreSheet button[data-view='{name}']\")"):
+        pg.click("#navMoreBtn")
+        pg.wait_for_selector("#moreSheet.is-open")
+        pg.click(f"#moreSheet button[data-view='{name}']")
+    elif pg.evaluate(
+        f"(() => {{ const b = document.querySelector(\"nav button[data-view='{name}']\"); return !!b && getComputedStyle(b).display !== 'none'; }})()"
+    ):
         pg.click(f"nav button[data-view='{name}']")
     else:
         pg.evaluate(f"showView('{name}')")
-    pg.wait_for_timeout(250)
+    pg.wait_for_timeout(200)
 
 
 def js_txt_bg_contrast(pg):
@@ -112,21 +115,27 @@ with sync_playwright() as p:
 
     # PRACTICE: the parts catalogue lives here, in paper order
     goto_view(pg, "practice")
-    out["partes"] = pg.eval_on_selector_all("#partsList .step", "els => els.length")
-    out["practice_parts_box"] = pg.evaluate("!!document.querySelector('#v-practice #partsList')")
+    out["partes"] = pg.eval_on_selector_all("#practicePartChooser button.part-row", "els => els.length")
+    out["practice_parts_box"] = pg.evaluate("!!document.querySelector('#v-practice #practicePartChooser')")
+    assert out["partes"] == 17, f"Expected 17 parts in #practicePartChooser, got {out['partes']}"
 
     # PROGRESS: gates + stats + export
     goto_view(pg, "prog")
     out["gates"] = pg.eval_on_selector_all(".gate", "els => els.length")
     out["export_ok"] = pg.evaluate("typeof exportData === 'function'")
 
-    # 1. Theme toggle: light -> dark -> persisted in localStorage
+    # 1. Theme switch via Account sheet: light -> dark -> persisted in localStorage
     pg.evaluate("localStorage.setItem('b2first_theme','light'); applyTheme('light')")
-    pg.click("#themeToggle")
+    pg.click("#userChip")
+    pg.wait_for_selector("#accountSheet.is-open")
+    pg.click("#acctThemeDark")
+    pg.wait_for_function("document.documentElement.getAttribute('data-theme') === 'dark'")
+    pg.keyboard.press("Escape")
+    pg.wait_for_function("document.getElementById('accountSheet').style.display === 'none'")
     theme_dark = pg.evaluate(
         "() => ({attr: document.documentElement.getAttribute('data-theme'), stored: localStorage.getItem('b2first_theme')})"
     )
-    assert theme_dark == {"attr": "dark", "stored": "dark"}, f"Toggle did not go dark/persist: {theme_dark}"
+    assert theme_dark == {"attr": "dark", "stored": "dark"}, f"Theme switch did not go dark/persist: {theme_dark}"
     out["1_toggle_dark_persist"] = theme_dark
 
     # 2. In dark mode the body background is NOT rgb(0,0,0)
@@ -152,11 +161,16 @@ with sync_playwright() as p:
     assert persisted == {"attr": "dark", "stored": "dark"}, f"Theme not persisted across reload: {persisted}"
     out["1_persist_after_reload"] = persisted
 
-    pg.click("#themeToggle")
+    pg.click("#userChip")
+    pg.wait_for_selector("#accountSheet.is-open")
+    pg.click("#acctThemeLight")
+    pg.wait_for_function("document.documentElement.getAttribute('data-theme') === 'light'")
+    pg.keyboard.press("Escape")
+    pg.wait_for_function("document.getElementById('accountSheet').style.display === 'none'")
     theme_light = pg.evaluate(
         "() => ({attr: document.documentElement.getAttribute('data-theme'), stored: localStorage.getItem('b2first_theme')})"
     )
-    assert theme_light == {"attr": "light", "stored": "light"}, f"Toggle back to light failed: {theme_light}"
+    assert theme_light == {"attr": "light", "stored": "light"}, f"Switch back to light failed: {theme_light}"
     contrast_light = js_txt_bg_contrast(pg)
     assert contrast_light >= 4.5, f"Light --txt/--bg contrast < 4.5: {contrast_light}"
     out["4_contrast_light"] = round(contrast_light, 2)

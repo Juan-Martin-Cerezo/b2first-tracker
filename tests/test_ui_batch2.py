@@ -85,13 +85,15 @@ with sync_playwright() as p:
     assert pg.eval_on_selector_all("#exGuide a, #exGuide .chip", "els => els.length") == 0, (
         "exam mode #exGuide still has loose links or chips"
     )
-    ex_guide_btn = pg.evaluate(
-        "() => { const b = document.querySelector('#exGuide button[data-action=\"openFullPaperLibrary\"]'); return b ? b.dataset.paper : ''; }"
+    ex_guide_pace = pg.evaluate(
+        "() => (document.querySelector('#exGuide .ex-guide-pace') || {}).textContent?.trim() || ''"
     )
-    assert ex_guide_btn == "l", f"#exGuide button missing paper='l': {ex_guide_btn!r}"
+    assert ex_guide_pace, "#exGuide did not render pace guidance"
+    ex_mat_count = pg.eval_on_selector_all("#exPaperMatList a.fm-mat-link", "els => els.length")
+    assert ex_mat_count > 0, "Listening paper materials panel did not populate"
     open_cnt_l = pg.evaluate("!!document.getElementById('openContentsL')")
     assert open_cnt_l, "the listening studio did not render the Open contents button"
-    out["2_grouped"] = {"exam_guide_paper": ex_guide_btn, "studio_open_contents": open_cnt_l}
+    out["2_grouped"] = {"exam_guide_pace": ex_guide_pace, "paper_materials": ex_mat_count, "studio_open_contents": open_cnt_l}
     pg.locator("#exGuide").screenshot(path=os.path.join(OUT, "exam_listening.png"))
 
     # 3. The personalized study-plan sentence is gone in both languages.
@@ -105,29 +107,26 @@ with sync_playwright() as p:
     pg.wait_for_timeout(300)
     out["3_study_plan"] = "gone"
 
-    # 4. Part rows have no chips and a single Start button; Start opens session with filtered Contents.
+    # 4. Practice part rows have no chips and clicking a row opens session with filtered Contents.
     pg.evaluate("closeSessionStudios(); showView('practice')")
-    pg.wait_for_timeout(300)
-    pg.click("#practicePartsSummary")
-    pg.wait_for_timeout(150)
-    assert pg.eval_on_selector_all("#partsList .step .chip", "els => els.length") == 0, (
-        "part rows still carry resource chips"
+    pg.wait_for_function("() => document.querySelector('.view.active')?.id === 'v-practice'", timeout=5000)
+    assert pg.eval_on_selector_all("#practicePartChooser .chip", "els => els.length") == 0, (
+        "part chooser still carries resource chips"
     )
     pg.locator("#v-practice").screenshot(path=os.path.join(OUT, "practice_sections.png"))
-    first_row = pg.locator("#partsList .step").first
-    action_buttons = first_row.locator(".step-actions button")
-    labels = [action_buttons.nth(i).inner_text().strip() for i in range(action_buttons.count())]
-    assert labels[0] == "Start" and len(labels) == 2, f"the row should have Start + Mark done buttons: {labels}"
-    action_buttons.first.click()
-    pg.wait_for_timeout(300)
+    first_row = pg.locator("#practicePartChooser button.part-row").first
+    first_label = first_row.inner_text().strip()
+    assert first_label.startswith("Part 1"), f"Unexpected first part row: {first_label!r}"
+    first_row.click()
+    pg.wait_for_function("() => !document.getElementById('sessionWorkspace').hidden", timeout=5000)
     assert pg.evaluate("!document.getElementById('sessionWorkspace').hidden"), "Session workspace did not open"
     pg.click("#sessionTabContentsBtn")
-    pg.wait_for_timeout(200)
+    pg.wait_for_function("() => !document.getElementById('sessionTabContents').hidden", timeout=5000)
     assert pg.evaluate("!document.getElementById('sessionTabContents').hidden"), "Contents tab did not open"
     skills = pg.eval_on_selector_all("#exLibList a.exlib-row", "els => [...new Set(els.map(e => e.dataset.skill))]")
     assert skills == ["rue"], f"Contents did not filter to the row's paper: {skills}"
     pg.evaluate("closeSessionStudios()")
-    out["4_rows_library"] = {"row_buttons": labels, "filtered": skills}
+    out["4_rows_library"] = {"first_row": first_label, "filtered": skills}
 
     # 5. The Phase 3 AI check reuses the corrector endpoint shape.
     seen = {}

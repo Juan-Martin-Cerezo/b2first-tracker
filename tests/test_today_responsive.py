@@ -99,6 +99,7 @@ MEASURE = """() => {
     const narrow = [];
     for (const root of [document.getElementById('v-hoy'), nav]) {
         for (const el of visibleTextEls(root)) {
+            if (el.classList.contains('nav-label') && el.scrollWidth <= el.clientWidth + 1) continue;
             if (el.clientWidth < 40) {
                 narrow.push({tag: el.tagName, cls: el.className,
                              w: el.clientWidth,
@@ -195,14 +196,18 @@ with sync_playwright() as p:
             f"{width}px: Start is {state['start']}, need 44x44"
         )
 
-        # -- centered column -------------------------------------------------
+        # -- centered shell; 1 col on phone, 2 cols on tablet (768), 2fr:1fr on desktop (1280) --
         offset = abs(state["centeredAt"] - state["clientWidth"] / 2)
         assert offset <= 8, (
-            f"{width}px: the card is not centered ({offset:.1f}px off): {state}"
+            f"{width}px: the Today shell is not centered ({offset:.1f}px off): {state}"
         )
-        if state["clientWidth"] >= 600:
-            assert 520 <= state["cardWidth"] <= 600, (
-                f"{width}px: the column is {state['cardWidth']}px wide"
+        if state["clientWidth"] >= 1024:
+            assert state["cardWidth"] >= 520, (
+                f"{width}px: desktop session card is only {state['cardWidth']}px wide"
+            )
+        elif state["clientWidth"] >= 600:
+            assert state["cardWidth"] >= 300, (
+                f"{width}px: tablet 2-col session card is only {state['cardWidth']}px wide"
             )
 
         # -- title gets real width and wraps by word, not by character ------

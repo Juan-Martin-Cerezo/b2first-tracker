@@ -59,12 +59,12 @@ with sync_playwright() as p:
     assert pg.evaluate(
         "document.getElementById('v-practice').classList.contains('active')"
     ), "Practice did not become the active view"
-    pg.click("#partsList .step button[data-action='startPart'][data-i='0']")
-    pg.wait_for_timeout(200)
+    pg.click("#practicePartChooser button.part-row[data-action='startPart'][data-i='0']")
+    pg.wait_for_function("() => !document.getElementById('sessionWorkspace').hidden", timeout=5000)
     pg.click("#sessionTabContentsBtn")
-    pg.wait_for_timeout(200)
+    pg.wait_for_function("() => !document.getElementById('sessionTabContents').hidden", timeout=5000)
     pg.click("#sessionContentsScopeBtn")
-    pg.wait_for_timeout(200)
+    pg.wait_for_function("() => !document.getElementById('exLibAdvancedFilters').hidden", timeout=5000)
     assert pg.evaluate(
         "!document.getElementById('sessionTabContents').hidden"
     ), "Contents tab did not open inside Session"

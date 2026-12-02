@@ -225,20 +225,29 @@ with sync_playwright() as p:
     assert res_all_wrong["weakCards"] == 3
     out["7_byPart_and_weakest"] = {"byPart_keys": len(by_part), "weakest": weakest}
 
-    # Also check that the weakness button opens the part's sample paper on
-    # RESOURCES, where the filtered papers live since the Practice split.
+    # Also check that the weakness button opens the part's Contents inside
+    # the session workspace filtered to that R&UE part.
     first_weak_part = weakest[0]
     pg.click(f"#diagWeakList .diag-go-part[data-part='{first_weak_part}']")
+    pg.wait_for_function(
+        "() => !document.getElementById('sessionWorkspace').hidden && !document.getElementById('sessionTabContents').hidden",
+        timeout=5000,
+    )
     parts_filtered = pg.evaluate(
         """() => ({
-        activeView: document.querySelector('.view.active')?.id,
-        filterVal: RES_FILTER,
-        papersCount: document.querySelectorAll('#resourcesList .res-paper').length
+        wsOpen: !document.getElementById('sessionWorkspace').hidden,
+        contentsOpen: !document.getElementById('sessionTabContents').hidden,
+        paper: EXLIB_STATE.paper,
+        part: EXLIB_STATE.part,
+        rowsCount: document.querySelectorAll('#exLibList a.exlib-row').length,
+        skills: [...new Set([...document.querySelectorAll('#exLibList a.exlib-row')].map(e => e.dataset.skill))]
     })"""
     )
-    assert parts_filtered["activeView"] == "v-resources"
-    assert parts_filtered["filterVal"] == {"type": "ue", "part": first_weak_part}
-    assert parts_filtered["papersCount"] == 1
+    assert parts_filtered["wsOpen"] is True, f"Session workspace did not open: {parts_filtered}"
+    assert parts_filtered["contentsOpen"] is True, f"Contents tab did not open: {parts_filtered}"
+    assert parts_filtered["paper"] == "rue", f"Expected paper='rue', got {parts_filtered}"
+    assert parts_filtered["part"] == str(first_weak_part), f"Expected part={first_weak_part}, got {parts_filtered}"
+    assert parts_filtered["rowsCount"] > 0 and parts_filtered["skills"] == ["rue"], f"Bad filtered rows: {parts_filtered}"
 
     # Clear localStorage when done
     pg.evaluate("localStorage.clear()")

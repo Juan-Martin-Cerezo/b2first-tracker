@@ -162,16 +162,19 @@ with sync_playwright() as p:
             f"{width}px: Plan scrolls sideways: {state}"
         )
 
-        # -- one centered column, capped like Today -------------------------
+        # -- centered shell: single column on phone, 2-column grid at >= 704px --
         shell = state["shell"]
         offset = abs((shell["l"] + shell["r"]) / 2 - state["clientWidth"] / 2)
         assert offset <= 8, (
-            f"{width}px: the Plan column is not centered ({offset:.1f}px off): {state}"
+            f"{width}px: the Plan shell is not centered ({offset:.1f}px off): {state}"
         )
-        if state["clientWidth"] >= 600:
-            assert 520 <= shell["w"] <= 600, (
-                f"{width}px: the Plan column is {shell['w']}px wide, not the "
-                f"560px column Today uses: {state}"
+        if state["clientWidth"] >= 1024:
+            assert 880 <= shell["w"] <= 1240, (
+                f"{width}px: desktop Plan shell width {shell['w']}px outside 880..1240"
+            )
+        elif state["clientWidth"] >= 704:
+            assert 660 <= shell["w"] <= 768, (
+                f"{width}px: tablet 2-col Plan shell width {shell['w']}px outside 660..768"
             )
 
         # -- title gets real width and wraps by word, not by character ------

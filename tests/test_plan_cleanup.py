@@ -70,40 +70,34 @@ with sync_playwright() as p:
     assert pg.inner_text("#lTimer").strip() == "40:00", "Listening timer is not 40 min"
     out["3_defaults"] = defaults
 
-    # 4. The progression matrix: three stages x four skills, every cell covers
-    #    all the parts of its skill.
+    # 4. The progression gates: three stage cards, read-only (no inputs), all pending for an empty user.
     pg.evaluate("showView('prog')")
-    pg.wait_for_timeout(400)
-    header = pg.eval_on_selector_all(
-        "#gates thead th", "els => els.map(e => e.innerText.trim().toLowerCase())"
-    )
-    assert header == ["stage", "r&ue", "listening", "writing", "speaking"], (
-        f"matrix header is wrong: {header}"
-    )
-    rows = pg.eval_on_selector_all(
-        "#gates tbody tr",
-        """rows => rows.map(r => ({
-            stage: r.querySelector('th').innerText.trim(),
-            cells: [...r.querySelectorAll('td')].map(td => td.innerText.trim()),
-            status: (r.querySelector('.gate-status') || {}).innerText || '',
+    pg.wait_for_function("() => document.querySelector('.view.active')?.id === 'v-prog'", timeout=5000)
+    stages = pg.eval_on_selector_all(
+        "#gates .gate-stage-card",
+        """cards => cards.map(c => ({
+            stage: c.querySelector('h3').innerText.trim(),
+            headers: [...c.querySelectorAll('.gate-thead [role="columnheader"]')].map(h => h.innerText.trim().toLowerCase()),
+            gates: [...c.querySelectorAll('.gate-row')].map(r => ({
+                name: (r.querySelector('.gate-name') || {}).innerText || '',
+                status: (r.querySelector('.gate-status') || {}).innerText || '',
+            })),
         }))""",
     )
-    assert len(rows) == 3, f"matrix does not have three stages: {rows}"
-    for row in rows:
-        assert len(row["cells"]) == 4, f"stage row is not skill-wide: {row}"
-        assert row["status"].lower() in ("achieved", "pending"), f"bad stage status: {row}"
-        for cell in row["cells"]:
-            assert ("1–7" in cell) or ("each part" in cell), (
-                f"cell does not cover all the parts: {cell!r}"
-            )
-    assert all("pending" in row["status"].lower() for row in rows), (
-        "an empty user should not have an achieved stage"
-    )
+    assert len(stages) == 3, f"expected 3 stage cards, got {stages}"
+    for st in stages:
+        assert st["headers"] == ["gate", "progress", "evidence", "status", "action"], (
+            f"unexpected gate headers: {st['headers']}"
+        )
+        assert len(st["gates"]) >= 3, f"stage has too few gates: {st}"
+        assert all("pending" in g["status"].lower() for g in st["gates"]), (
+            f"an empty user should not have an achieved gate: {st}"
+        )
     assert pg.eval_on_selector_all("#gates input", "els => els.length") == 0, (
         "the matrix still has inputs"
     )
     pg.locator("#gates").screenshot(path=os.path.join(OUT, "progression_matrix.png"))
-    out["4_matrix"] = rows
+    out["4_matrix"] = stages
 
     # 5. The provider card lives in the settings panel, never in PLAN.
     assert pg.evaluate(
@@ -135,25 +129,21 @@ with sync_playwright() as p:
     assert "subscription" not in lowered, "PLAN still mentions subscription"
     out["5_provider_in_settings"] = True
 
-    # 6. DOM order inside #v-plan: countdown, week plan, schedules, what comes
-    #    next. Nothing sits between week plan and schedules.
+    # 6. DOM layout inside #v-plan: two columns — left (weeklyPlanCard -> schedulesCard)
+    #    and right (examCountdown -> rotationCard). Nothing sits between week plan and schedules.
     order = pg.evaluate(
         """() => {
-        const ids = ['examCountdown', 'weeklyPlanCard', 'schedulesCard',
-                     'rotationCard'];
-        const els = ids.map(id => document.getElementById(id));
         const v = document.getElementById('v-plan');
-        return {
-            ids,
-            missing: ids.filter((id, i) => !els[i] || !v.contains(els[i])),
-            chained: els.every((el, i) => i === 0 || (els[i - 1] && els[i - 1].nextElementSibling === el)),
-            week_next: document.getElementById('weeklyPlanCard').nextElementSibling
-                ? document.getElementById('weeklyPlanCard').nextElementSibling.id : null,
-        };
+        const left = v.querySelector('.plan-col-left');
+        const right = v.querySelector('.plan-col-right');
+        const leftIds = left ? [...left.children].map(el => el.id) : [];
+        const rightIds = right ? [...right.children].map(el => el.id) : [];
+        const weekNext = document.getElementById('weeklyPlanCard')?.nextElementSibling?.id || null;
+        return {leftIds, rightIds, week_next: weekNext};
         }"""
     )
-    assert not order["missing"], f"PLAN cards missing: {order}"
-    assert order["chained"], f"PLAN cards are not in the required order: {order}"
+    assert order["leftIds"] == ["weeklyPlanCard", "schedulesCard"], f"PLAN left column wrong: {order}"
+    assert order["rightIds"] == ["examCountdown", "rotationCard"], f"PLAN right column wrong: {order}"
     assert order["week_next"] == "schedulesCard", (
         f"something sits between week plan and schedules: {order}"
     )

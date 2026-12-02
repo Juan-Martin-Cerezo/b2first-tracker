@@ -43,7 +43,12 @@ for file in "${selected[@]}"; do
   name="${file%.py}"
   log="$LOG_DIR/$name.log"
   echo "=== $name"
-  if timeout "$PER_TEST_TIMEOUT" \
+  # The software-WebGL 3D suite legitimately needs up to ~25 min on a Raspberry Pi.
+  test_timeout="$PER_TEST_TIMEOUT"
+  if [ -z "${RUN_ALL_TIMEOUT:-}" ] && [ "$name" = "test_speaking_3d_room" ]; then
+    test_timeout=2100
+  fi
+  if timeout "$test_timeout" \
       uv run --no-project --quiet --with playwright --with httpx \
       python "$file" >"$log" 2>&1; then
     passed=$((passed + 1))
@@ -52,7 +57,7 @@ for file in "${selected[@]}"; do
     code=$?
     failed+=("$name")
     if [ "$code" -eq 124 ]; then
-      echo "    FAIL  timeout after ${PER_TEST_TIMEOUT}s ($log)"
+      echo "    FAIL  timeout after ${test_timeout}s ($log)"
     else
       echo "    FAIL  exit $code ($log)"
     fi

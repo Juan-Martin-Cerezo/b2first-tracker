@@ -1,6 +1,7 @@
-"""B7: syncPull() must preserve speaking state and merge instead of clobbering.
+"""B7: syncPull() must preserve local-only state and merge instead of clobbering.
 
-(a) D.speaking survives a pull whose server document has no speaking.
+(a) Local-only document fields (diag/mat/weekOverrides) survive a pull whose
+    server document does not carry them.
 (b) Newer local edits are kept (and pushed) instead of being overwritten.
 (c) A newer server document is merged by stable key, without duplicates.
 
@@ -40,19 +41,24 @@ def main():
 
         pg.route("**/api/progress*", handler)
 
-        # (a) speaking survives a pull that does not carry it
+        # (a) local-only state survives a pull that does not carry it
+        #     (the current progress schema has no D.speaking field)
         SERVER.clear()
         SERVER.update({"log": [], "errs": [], "updated_at": 2000, "settings": {}})
         pg.evaluate("""() => {
-            D.speaking = {seen: {'1': ['p1']}, last: {}, partnerRot: 2};
+            D.diag = {target: 75, last: '2026-01-05'};
+            D.mat = {own: {id: 'm1', title: 'Own material'}};
+            D.weekOverrides = {'2026-W10': {skip: true}};
             D.updated_at = 1000;
             syncStatus('ok');
         }""")
-        spk = pg.evaluate("syncPull().then(() => D.speaking)")
-        print("speaking after pull:", spk)
-        check("D.speaking survives pull", isinstance(spk, dict) and spk.get("partnerRot") == 2, spk)
-        check("D.speaking.seen survives pull",
-              isinstance(spk, dict) and spk.get("seen", {}).get("1") == ["p1"], spk)
+        kept = pg.evaluate("syncPull().then(() => ({diag: D.diag, mat: D.mat, week: D.weekOverrides}))")
+        print("local-only state after pull:", kept)
+        check("D.diag survives pull", isinstance(kept["diag"], dict) and kept["diag"].get("target") == 75, kept["diag"])
+        check("D.mat survives pull",
+              isinstance(kept["mat"], dict) and kept["mat"].get("own", {}).get("id") == "m1", kept["mat"])
+        check("D.weekOverrides survives pull",
+              isinstance(kept["week"], dict) and kept["week"].get("2026-W10", {}).get("skip") is True, kept["week"])
 
         # (b) newer local state with pending changes is not replaced
         SERVER.clear()

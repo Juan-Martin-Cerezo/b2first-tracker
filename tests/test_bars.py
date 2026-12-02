@@ -33,7 +33,7 @@ WIDTHS = [
     (1024, 900),
     (1440, 900),
 ]
-VIEWS = ["hoy", "plan", "practice", "exam", "prog", "err", "resources", "ia"]
+VIEWS = ["hoy", "plan", "practice", "exam", "prog", "err", "ia"]
 LANGS = ["en", "es"]
 
 
@@ -269,6 +269,8 @@ CHECK_OCCLUSION_JS = r"""
   const activeView = document.querySelector('.view.active') || document.querySelector('main');
   const candidates = [...activeView.querySelectorAll('.card, .panel, .empty, h1, h2, p, button, table')]
     .filter(el => {
+      const det = el.closest('details:not([open])');
+      if (det && det !== el && !el.closest('summary')) return false;
       const cs = getComputedStyle(el);
       if (cs.display === 'none' || cs.visibility === 'hidden') return false;
       const b = el.getBoundingClientRect();
@@ -284,7 +286,7 @@ CHECK_OCCLUSION_JS = r"""
 """
 
 
-def assert_bars(m, tag, check_more=False):
+def assert_bars(m, tag, check_more=False, expect_sync_warn=False):
     assert m["scrollWidth"] == m["vw"], (
         f"{tag}: horizontal scroll {m['scrollWidth']} != {m['vw']}"
     )
@@ -301,8 +303,9 @@ def assert_bars(m, tag, check_more=False):
     )
     assert tb["legacyRemoved"], f"{tag}: legacy settingsBtn or themeToggle still in DOM"
     assert tb["allControlsPresent"], f"{tag}: missing topbar controls"
-    assert tb["visibleControlCount"] == 3, (
-        f"{tag}: expected 3 visible topbar controls, got {tb['visibleControlCount']}"
+    expected_controls = 4 if expect_sync_warn else 3
+    assert tb["visibleControlCount"] == expected_controls, (
+        f"{tag}: expected {expected_controls} visible topbar controls, got {tb['visibleControlCount']}"
     )
 
     br = tb["brand"]
@@ -394,8 +397,8 @@ def assert_bars(m, tag, check_more=False):
             assert sh["panelRect"]["bottom"] <= m["vh"] + 1 and sh["panelRect"]["top"] >= 0, (
                 f"{tag}: More sheet panel outside viewport: {sh['panelRect']}"
             )
-            assert len(sh["items"]) == 4, f"{tag}: expected 4 More destinations, got {len(sh['items'])}"
-            assert [it["view"] for it in sh["items"]] == ["plan", "resources", "err", "ia"], (
+            assert len(sh["items"]) == 3, f"{tag}: expected 3 More destinations, got {len(sh['items'])}"
+            assert [it["view"] for it in sh["items"]] == ["plan", "err", "ia"], (
                 f"{tag}: unexpected More destinations {[it['view'] for it in sh['items']]}"
             )
             row_tops = sorted({round(it["top"]) for it in sh["items"]})
@@ -452,7 +455,7 @@ def assert_bars(m, tag, check_more=False):
                 )
     else:
         assert m["navPos"] != "fixed", f"{tag}: desktop sideNav should be inline, got {m['navPos']}"
-        assert len(m["navItems"]) == 8, f"{tag}: desktop expected 8 nav items, got {len(m['navItems'])}"
+        assert len(m["navItems"]) == 7, f"{tag}: desktop expected 7 nav items, got {len(m['navItems'])}"
         assert nav["bottom"] <= tb["chromeRect"]["bottom"] + 1, (
             f"{tag}: desktop nav spills below topbar chrome: nav={nav} chrome={tb['chromeRect']}"
         )
@@ -806,12 +809,12 @@ def main():
                                 f"{lang} {w}px {cv}: sticky bar did not restore at scrollY=0: {restored}"
                             )
 
-                # Also check offline syncBadge (state-off) keeps 3-zone topbar untouched at 320px
+                # Also check offline syncBadge (state-off) shows #syncWarnPill without breaking 320px topbar
                 if w == 320:
                     pg.evaluate("syncStatus('off')")
                     pg.wait_for_timeout(80)
                     m_off = pg.evaluate(MEASURE_BARS_JS)
-                    assert_bars(m_off, f"{lang} 320px sync-off", check_more=False)
+                    assert_bars(m_off, f"{lang} 320px sync-off", check_more=False, expect_sync_warn=True)
                     pg.evaluate("syncStatus('ok')")
 
             assert not errors, f"{w}px page errors: {errors}"

@@ -231,20 +231,7 @@ def test_reduced_motion(browser, user):
 
 
 SPEAKING_JS = """() => {
-    selectSessionStudio('fri-b');
-    document.getElementById('spkPanel').style.display = 'block';
-    document.getElementById('livePanel').style.display = 'block';
-    renderSpeakingReport({
-        bands: {grammar_vocabulary: 4, discourse_management: 3,
-                pronunciation: null, interactive_communication: null},
-        derived: {pronunciation_source: 'none'},
-        metrics: {wpm: 132, fillers: 7, longest_silence: 2.4, speech_ratio: 0.71},
-        proxies: {initiations: 4, response_latency_ms_p50: 820,
-                  question_ratio: 0.3, overlap_ms: 400},
-        worst: [{w: 'thoroughly', score: 42}],
-        evidence: [{quote: 'Example evidence', note: 'note'}],
-        fixes: ['One', 'Two', 'Three'],
-    });
+    openUnitSession({skill: 'sp', value: 2, min: 4}, {origin: 'practice', initialTab: 'session'});
 }"""
 
 
@@ -257,8 +244,8 @@ def test_views_360(browser, user):
         ("plan", "showView('plan')"),
         ("log", "showView('prog'); document.getElementById('logTable').scrollIntoView({block:'center'})"),
         ("stats", "showView('prog'); document.getElementById('statsTable').scrollIntoView({block:'center'})"),
-        ("books", "showView('practice'); document.getElementById('onlineList').scrollIntoView({block:'start'})"),
-        ("speaking", "showView('hoy');" + SPEAKING_JS.strip()),
+        ("practice", "showView('practice'); document.getElementById('practicePartChooser').scrollIntoView({block:'start'})"),
+        ("speaking", "openUnitSession({skill: 'sp', value: 2, min: 4}, {origin: 'practice', initialTab: 'session'})"),
     ]
     rows = []
     for name, js in steps:

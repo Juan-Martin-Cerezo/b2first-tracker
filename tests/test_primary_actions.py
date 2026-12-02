@@ -110,6 +110,7 @@ MEASURE_ACTIONS_JS = """
     const startBtn = buttons[0];
     const ffBtn = buttons[1];
     const fab = document.getElementById('qlFab');
+    const logBtn = document.querySelector('#v-hoy .today-log-btn');
     const fabLbl = fab ? fab.querySelector('.ql-fab-label') : null;
     const nav = document.getElementById('sideNav');
     const microEls = Array.from(document.querySelectorAll('#v-hoy .ts-microcopy'));
@@ -137,11 +138,13 @@ MEASURE_ACTIONS_JS = """
     const ffR = rectObj(ffBtn);
     const cardR = rectObj(card);
     const fabR = rectObj(fab);
+    const logBtnR = logBtn ? rectObj(logBtn) : null;
     const navR = rectObj(nav);
 
     const startCS = getComputedStyle(startBtn);
     const ffCS = getComputedStyle(ffBtn);
     const fabCS = getComputedStyle(fab);
+    const logBtnCS = logBtn ? getComputedStyle(logBtn) : null;
     const fabLblCS = fabLbl ? getComputedStyle(fabLbl) : null;
     const microCS = microEls[0] ? getComputedStyle(microEls[0]) : null;
     const navCS = getComputedStyle(nav);
@@ -191,12 +194,21 @@ MEASURE_ACTIONS_JS = """
         },
         fab: {
             rect: fabR,
+            display: fabCS.display,
+            opacity: parseFloat(fabCS.opacity),
             ariaLabel: (fab.getAttribute('aria-label') || '').trim(),
             title: (fab.getAttribute('title') || '').trim(),
             visibleText: fab.innerText.trim(),
             labelDisplay: fabLblCS ? fabLblCS.display : 'none',
             borderRadius: parseFloat(fabCS.borderTopLeftRadius) || 0,
         },
+        logBtn: logBtn ? {
+            rect: logBtnR,
+            display: logBtnCS.display,
+            ariaLabel: (logBtn.getAttribute('aria-label') || '').trim(),
+            title: (logBtn.getAttribute('title') || '').trim(),
+            visibleText: logBtn.innerText.trim(),
+        } : null,
         card: cardR,
         nav: {
             rect: navR,
@@ -272,50 +284,36 @@ with sync_playwright() as p:
             f"{vw}: microcopy not below Start ({m['microcopy']['top']} vs {m['start']['rect']['bottom']})"
         )
 
-        # FAB dimensions, aria-label, title, responsive text
-        assert m["fab"]["rect"]["width"] >= 44 and m["fab"]["rect"]["height"] >= 44, (
-            f"{vw}: FAB < 44x44: {m['fab']['rect']}"
+        # Today header Log session button is visible at all widths (>= 44x44)
+        assert m["logBtn"] is not None and m["logBtn"]["display"] != "none", (
+            f"{vw}: Today header .today-log-btn missing/hidden: {m['logBtn']}"
         )
+        assert m["logBtn"]["rect"]["width"] >= 44 and m["logBtn"]["rect"]["height"] >= 44, (
+            f"{vw}: .today-log-btn < 44x44: {m['logBtn']['rect']}"
+        )
+        assert m["logBtn"]["visibleText"] == "Log session", f"{vw}: .today-log-btn text {m['logBtn']}"
+        assert m["logBtn"]["ariaLabel"] == "Log session", f"{vw}: .today-log-btn aria {m['logBtn']}"
+
+        # FAB: hidden on desktop (>= 1024px); on <= 1023px, hidden at scroll=0 and revealed as a >=44px pill under topbar-compact
         assert m["fab"]["ariaLabel"] == "Log session", f"{vw}: FAB aria-label {m['fab']['ariaLabel']!r}"
         assert m["fab"]["title"] == "Log session", f"{vw}: FAB title {m['fab']['title']!r}"
-        if vw >= 768:
-            assert m["fab"]["visibleText"] == "Log session", (
-                f"{vw}: extended FAB at >= 768px does not show 'Log session': {m['fab']}"
-            )
-            assert m["fab"]["rect"]["width"] > m["fab"]["rect"]["height"] + 20, (
-                f"{vw}: FAB is not extended at >= 768px: {m['fab']['rect']}"
-            )
+        if vw >= 1024:
+            assert m["fab"]["display"] == "none", f"{vw}: FAB should be hidden on desktop: {m['fab']}"
         else:
-            assert abs(m["fab"]["rect"]["width"] - m["fab"]["rect"]["height"]) <= 1, (
-                f"{vw}: FAB is not circular at < 768px: {m['fab']['rect']}"
+            page.evaluate("document.body.classList.add('topbar-compact')")
+            page.wait_for_timeout(180)
+            m_compact = page.evaluate(MEASURE_ACTIONS_JS)
+            page.evaluate("document.body.classList.remove('topbar-compact')")
+            assert m_compact["fab"]["opacity"] >= 0.9, f"{vw}: compact FAB did not fade in: {m_compact['fab']}"
+            assert m_compact["fab"]["rect"]["width"] >= 44 and m_compact["fab"]["rect"]["height"] >= 44, (
+                f"{vw}: compact FAB < 44x44: {m_compact['fab']['rect']}"
             )
-            # On focus in < 768px, the same label text is revealed
-            page.focus("#qlFab")
-            focused_fab = page.evaluate("""() => {
-                const fab = document.getElementById('qlFab');
-                const cs = getComputedStyle(fab);
-                return {
-                    text: fab.innerText.trim(),
-                    outlineStyle: cs.outlineStyle,
-                    outlineWidth: parseFloat(cs.outlineWidth) || 0,
-                };
-            }""")
-            page.evaluate("document.activeElement && document.activeElement.blur()")
-            assert focused_fab["text"] == "Log session", f"{vw}: focused FAB did not show 'Log session': {focused_fab}"
-            assert focused_fab["outlineStyle"] != "none" and focused_fab["outlineWidth"] >= 2, (
-                f"{vw}: focused FAB missing focus ring: {focused_fab}"
+            assert m_compact["fab"]["visibleText"] == "Log session", (
+                f"{vw}: compact FAB does not show 'Log session': {m_compact['fab']}"
             )
-
-        # Non-intersection: FAB never intersects Start, #todaySession, or bottom bar
-        assert not m["intersections"]["fabWithStart"], (
-            f"{vw}: FAB rect {m['fab']['rect']} intersects Start rect {m['start']['rect']}"
-        )
-        assert not m["intersections"]["fabWithCard"], (
-            f"{vw}: FAB rect {m['fab']['rect']} intersects session card rect {m['card']}"
-        )
-        assert not m["intersections"]["fabWithNav"], (
-            f"{vw}: FAB rect {m['fab']['rect']} intersects bottom nav rect {m['nav']['rect']}"
-        )
+            assert not m_compact["intersections"]["fabWithNav"], (
+                f"{vw}: compact FAB rect {m_compact['fab']['rect']} intersects bottom nav rect {m_compact['nav']['rect']}"
+            )
 
         if vw == 380:
             shot_mob = OUT_DIR / "actions_mobile.png"
@@ -383,22 +381,22 @@ with sync_playwright() as p:
         "disabled": disabled_state,
     }
 
-    # 3. WCAG contrast >= 4.5:1 on Start and FAB in both light and dark themes
+    # 3. WCAG contrast >= 4.5:1 on Start and Log session button in both light and dark themes
     for theme in ("light", "dark"):
         page.evaluate(f"document.documentElement.setAttribute('data-theme', '{theme}')")
         page.wait_for_timeout(100)
         start_c = page.evaluate(WCAG_CONTRAST_JS, "#todaySession .ts-start")
-        fab_c = page.evaluate(WCAG_CONTRAST_JS, "#qlFab")
+        log_c = page.evaluate(WCAG_CONTRAST_JS, "#v-hoy .today-log-btn")
         micro_c = page.evaluate(WCAG_CONTRAST_JS, "#todaySession .ts-microcopy")
         ff_c = page.evaluate(WCAG_CONTRAST_JS, "#todaySession .ts-ff")
         report["contrast"][theme] = {
             "start": start_c,
-            "fab": fab_c,
+            "logBtn": log_c,
             "microcopy": micro_c,
             "fastForward": ff_c,
         }
         assert start_c["ratio"] >= 4.5, f"{theme}: Start contrast {start_c['ratio']} < 4.5"
-        assert fab_c["ratio"] >= 4.5, f"{theme}: FAB contrast {fab_c['ratio']} < 4.5"
+        assert log_c["ratio"] >= 4.5, f"{theme}: Log button contrast {log_c['ratio']} < 4.5"
         assert micro_c["ratio"] >= 4.5, f"{theme}: microcopy contrast {micro_c['ratio']} < 4.5"
         assert ff_c["ratio"] >= 4.5, f"{theme}: Fast-forward contrast {ff_c['ratio']} < 4.5"
     page.evaluate("document.documentElement.setAttribute('data-theme', 'light')")
@@ -411,12 +409,12 @@ with sync_playwright() as p:
     assert es_state["microcopy"]["text"] == "Abre el estudio para la sesión de hoy.", (
         f"ES microcopy: {es_state['microcopy']['text']!r}"
     )
-    assert es_state["fab"]["visibleText"] == "Registrar sesión", f"ES FAB: {es_state['fab']}"
-    assert es_state["fab"]["ariaLabel"] == "Registrar sesión", f"ES FAB aria: {es_state['fab']}"
+    assert es_state["logBtn"]["visibleText"] == "Registrar sesión", f"ES Log btn: {es_state['logBtn']}"
+    assert es_state["logBtn"]["ariaLabel"] == "Registrar sesión", f"ES Log btn aria: {es_state['logBtn']}"
     report["i18n"]["es"] = {
         "start": es_state["start"]["text"],
         "microcopy": es_state["microcopy"]["text"],
-        "fab": es_state["fab"]["visibleText"],
+        "logBtn": es_state["logBtn"]["visibleText"],
     }
     page.evaluate("setLang('en')")
 

@@ -308,15 +308,15 @@ def main():
             )
 
             if vw >= 480:
-                # Share baseline (±2 px) and tertiary is to the left of input
-                assert abs(inp["bottom"] - primary["bottom"]) <= 2, (
-                    f"{vw}px: input bottom {inp['bottom']} != primary bottom {primary['bottom']}"
+                # Either input and Save date share a baseline (±2 px) or Save date wraps cleanly
+                # below input when #examCountdown sits in the narrower right column.
+                same_row = abs(inp["bottom"] - primary["bottom"]) <= 2 and abs(inp["centerY"] - primary["centerY"]) <= 2
+                stacked = inp["bottom"] <= primary["top"] + 1
+                assert same_row or stacked, (
+                    f"{vw}px: input and primary button misaligned: input={inp}, primary={primary}"
                 )
-                assert abs(inp["centerY"] - primary["centerY"]) <= 2, (
-                    f"{vw}px: input centerY {inp['centerY']} != primary centerY {primary['centerY']}"
-                )
-                assert tertiaries[0]["right"] <= inp["left"] + 1, (
-                    f"{vw}px: tertiary button not to the left of input: {tertiaries[0]} vs {inp}"
+                assert tertiaries[0]["right"] <= inp["left"] + 1 or tertiaries[0]["bottom"] <= inp["top"] + 1, (
+                    f"{vw}px: tertiary button overlaps input: {tertiaries[0]} vs {inp}"
                 )
             else:
                 # Stacked at <= 480 px: input on top at full width, Save date below at full width
@@ -330,36 +330,42 @@ def main():
                     f"{vw}px: Save date not full width ({primary['width']} vs {ex['rowWidth']})"
                 )
 
-            # 3. Top action grid: 4 buttons with exact same width (±1 px) and height
+            # 3. Top action bar: 4 buttons.
+            #    - At <= 1023px (320, 768): primary first button is full-width (44px) and the
+            #      other 3 are compact tertiary text actions (44px) wrapping cleanly with 8px gap.
+            #    - At >= 1024px (1280): 4-column equal-width grid (48px) with 12px gap.
             act = m["actions"]
             btns = act["buttons"]
             assert len(btns) == 4, f"{vw}px: expected 4 action buttons, got {len(btns)}"
             widths = [b["width"] for b in btns]
             heights = [round(b["height"]) for b in btns]
-            assert max(widths) - min(widths) <= 1, (
-                f"{vw}px: action buttons do not share exact width: {widths}"
-            )
-            assert len(set(heights)) == 1 and heights[0] == 48, (
-                f"{vw}px: action buttons do not share uniform height 48: {heights}"
-            )
-            assert act["rowGap"] == 12 and act["colGap"] == 12, (
-                f"{vw}px: action grid gap is not --s3 (12px): {act}"
-            )
-            if vw >= 640:
-                expected_w = (act["gridWidth"] - act["colGap"]) / 2
-                assert abs(widths[0] - expected_w) <= 1, (
-                    f"{vw}px: action button width {widths[0]} != half container {expected_w}"
+            if vw >= 1024:
+                assert max(widths) - min(widths) <= 1, (
+                    f"{vw}px: desktop action buttons do not share exact width: {widths}"
+                )
+                assert len(set(heights)) == 1 and heights[0] == 48, (
+                    f"{vw}px: desktop action buttons do not share uniform height 48: {heights}"
+                )
+                assert act["rowGap"] == 12 and act["colGap"] == 12, (
+                    f"{vw}px: desktop action grid gap is not --s3 (12px): {act}"
+                )
+                expected_w = (act["gridWidth"] - 3 * act["colGap"]) / 4
+                assert abs(widths[0] - expected_w) <= 1.5, (
+                    f"{vw}px: desktop action button width {widths[0]} != quarter container {expected_w}"
                 )
             else:
-                assert abs(widths[0] - act["gridWidth"]) <= 1, (
-                    f"{vw}px: mobile action button width {widths[0]} != container {act['gridWidth']}"
+                assert all(h == 44 for h in heights), (
+                    f"{vw}px: compact action buttons do not have height 44: {heights}"
                 )
-            lbl_offsets = [b["lblOffset"] for b in btns]
+                assert act["rowGap"] == 8 and act["colGap"] == 8, (
+                    f"{vw}px: compact action gap is not --s2 (8px): {act}"
+                )
+                assert abs(widths[0] - act["gridWidth"]) <= 1.5, (
+                    f"{vw}px: primary action button width {widths[0]} != container {act['gridWidth']}"
+                )
+                assert all(w >= 44 for w in widths), f"{vw}px: action button narrower than 44px: {widths}"
             assert all(b["icoBeforeLbl"] for b in btns), (
                 f"{vw}px: icon not to the left of label in action buttons: {btns}"
-            )
-            assert max(lbl_offsets) - min(lbl_offsets) <= 1, (
-                f"{vw}px: action button labels not aligned to same point: {lbl_offsets}"
             )
 
             # 4. Week plan summary & Regenerate header

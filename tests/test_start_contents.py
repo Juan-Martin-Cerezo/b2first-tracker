@@ -157,88 +157,68 @@ with sync_playwright() as p:
             }"""
         )
 
-    # 1. Practice opens on Library first, with #partsList inside #practicePartsModal (no inline <details>);
-    #    opening it reveals all 17 part rows with compact actions (Start, Open contents, Log result, Mark done).
+    # 1. Practice opens directly on the inline part chooser (#practicePartChooser)
+    #    with #practiceLibraryCard hidden and 17 part-row buttons (one click starts the session).
     pg.click("nav button[data-view='practice']")
-    pg.wait_for_timeout(250)
-    pre_open = pg.evaluate(
-        """() => {
-            const libCard = document.getElementById('practiceLibraryCard');
-            const modal = document.getElementById('practicePartsModal');
-            return {
-                libVisible: !!libCard && getComputedStyle(libCard).display !== 'none' && !libCard.hidden,
-                libTop: libCard ? Math.round(libCard.getBoundingClientRect().top) : 9999,
-                hasLegacyDetails: !!document.getElementById('practicePartsDetails'),
-                modalHidden: !!modal && modal.hidden === true,
-                pracCount: (document.getElementById('pracLibCount') || {}).textContent?.trim() || '',
-            };
-        }"""
-    )
-    assert pre_open["libVisible"] and pre_open["libTop"] < 844, f"Library not visible in first viewport: {pre_open}"
-    assert not pre_open["hasLegacyDetails"], "Legacy #practicePartsDetails <details> should be removed"
-    assert pre_open["modalHidden"], f"#practicePartsModal must start hidden: {pre_open}"
-    assert pre_open["pracCount"], "Practice Library counter empty"
-
-    pg.click("#practiceIntentByPart")
-    pg.wait_for_timeout(200)
+    pg.wait_for_function("() => document.querySelector('.view.active')?.id === 'v-practice'", timeout=5000)
     practice_info = pg.evaluate(
         """() => {
             const view = document.getElementById('v-practice');
+            const chooser = document.getElementById('practicePartChooser');
+            const libCard = document.getElementById('practiceLibraryCard');
             const modal = document.getElementById('practicePartsModal');
-            const steps = [...modal.querySelectorAll('#partsList .step')];
-            const perStep = steps.map(s => {
-                const actBtns = [...s.querySelectorAll('.step-actions button')].map(b => ({
-                    text: b.textContent.trim(),
-                    action: b.dataset.action || '',
-                    h: Math.round(b.getBoundingClientRect().height),
-                }));
-                const allTexts = [...s.querySelectorAll('button')].map(b => b.textContent.trim());
-                const inlineInputs = s.querySelectorAll('input, select').length;
-                return { actBtns, allTexts, inlineInputs };
-            });
+            const rows = chooser ? [...chooser.querySelectorAll('button.part-row')] : [];
+            const perRow = rows.map(b => ({
+                text: b.textContent.trim(),
+                action: b.dataset.action || '',
+                i: b.dataset.i || '',
+                h: Math.round(b.getBoundingClientRect().height),
+            }));
             return {
                 active: view.classList.contains('active'),
-                modalOpen: !!modal && !modal.hidden,
+                chooserVisible: !!chooser && getComputedStyle(chooser).display !== 'none',
+                chooserTop: chooser ? Math.round(chooser.getBoundingClientRect().top) : 9999,
+                libHidden: !!libCard && libCard.hidden === true,
+                modalHidden: !!modal && modal.hidden === true,
+                hasLegacyDetails: !!document.getElementById('practicePartsDetails'),
                 hasPracticeTabs: !!document.getElementById('practiceTabs'),
                 hasTabLibrary: !!document.getElementById('practiceTabLibrary'),
                 hasTabLibraryBtn: !!document.getElementById('practiceTabLibraryBtn'),
-                stepCount: steps.length,
-                perStep,
+                inlineInputs: chooser ? chooser.querySelectorAll('input, select').length : 0,
+                rowCount: rows.length,
+                perRow,
                 scrollWidth: document.documentElement.scrollWidth,
                 clientWidth: document.documentElement.clientWidth,
-                html: view.outerHTML + modal.outerHTML,
+                html: view.outerHTML,
             };
         }"""
     )
     assert practice_info["active"], "#v-practice is not active"
-    assert practice_info["modalOpen"], "#practicePartsModal did not open"
+    assert practice_info["chooserVisible"] and practice_info["chooserTop"] < 844, (
+        f"Part chooser not visible in first viewport: {practice_info}"
+    )
+    assert practice_info["libHidden"], "#practiceLibraryCard should stay hidden on the Practice hub"
+    assert practice_info["modalHidden"], "#practicePartsModal should stay hidden"
+    assert not practice_info["hasLegacyDetails"], "Legacy #practicePartsDetails <details> should be removed"
     assert not practice_info["hasPracticeTabs"], "#practiceTabs still exists"
     assert not practice_info["hasTabLibrary"], "#practiceTabLibrary still exists"
     assert not practice_info["hasTabLibraryBtn"], "#practiceTabLibraryBtn still exists"
-    assert practice_info["stepCount"] == 17, f"Expected 17 parts, got {practice_info['stepCount']}"
-    assert not INLINE_HANDLER_RE.search(practice_info["html"]), "Inline on* handler in #v-practice or #practicePartsModal"
+    assert practice_info["inlineInputs"] == 0, "Part chooser still has inline inputs"
+    assert practice_info["rowCount"] == 17, f"Expected 17 parts, got {practice_info['rowCount']}"
+    assert not INLINE_HANDLER_RE.search(practice_info["html"]), "Inline on* handler in #v-practice"
     assert practice_info["scrollWidth"] <= practice_info["clientWidth"] + 1, "Overflow in Practice 390"
-    for idx, st in enumerate(practice_info["perStep"]):
-        assert st["inlineInputs"] == 0, f"Row {idx} still has inline inputs: {st}"
-        assert len(st["actBtns"]) == 4, f"Row {idx} should have Start + Open contents + Log result + Mark done, got {st['actBtns']}"
-        assert st["actBtns"][0]["action"] == "startPart", f"Row {idx} first button is not startPart: {st['actBtns']}"
-        assert st["actBtns"][0]["text"] == "Start", f"Row {idx} button label != Start: {st['actBtns']}"
-        assert st["actBtns"][0]["h"] >= 48, f"Row {idx} Start button < 48px on mobile: {st['actBtns']}"
-        assert st["actBtns"][1]["action"] == "openPartContents", f"Row {idx} second button is not openPartContents: {st['actBtns']}"
-        assert st["actBtns"][2]["action"] == "openPartLogModal", f"Row {idx} third button is not openPartLogModal: {st['actBtns']}"
-        assert st["actBtns"][3]["action"] == "togglePractised", f"Row {idx} fourth button is not togglePractised: {st['actBtns']}"
-        assert all(b["h"] >= 48 for b in st["actBtns"]), f"Row {idx} action button < 48px on mobile: {st['actBtns']}"
-        assert not any("library" in t.lower() for t in st["allTexts"]), (
-            f"Row {idx} still mentions Library: {st['allTexts']}"
-        )
-    out["1_practice_single_start"] = {"steps": practice_info["stepCount"]}
+    for idx, r in enumerate(practice_info["perRow"]):
+        assert r["action"] == "startPart", f"Row {idx} action is not startPart: {r}"
+        assert r["h"] >= 44, f"Row {idx} height < 44px on mobile: {r}"
+        assert "library" not in r["text"].lower(), f"Row {idx} still mentions Library: {r}"
+    out["1_practice_single_start"] = {"parts": practice_info["rowCount"]}
 
-    # 2. Tap Start on Reading part 2 -> opens session view on Contents tab with Session / Contents tabs.
-    pg.click("#partsList .step button[data-action='startPart'][data-i='1']")
-    pg.wait_for_timeout(250)
+    # 2. Tap Reading part 2 -> opens session view on Session tab (R&UE starts on Session) with Session / Contents tabs.
+    pg.click("#practicePartChooser button.part-row[data-action='startPart'][data-i='1']")
+    pg.wait_for_function("() => !document.getElementById('sessionWorkspace').hidden", timeout=5000)
     ses_state = inspect_contents(pg)
     assert ses_state["wsVisible"], "Session workspace did not open"
-    assert ses_state["cntVisible"] and not ses_state["sesVisible"], "Contents tab should be active by default on part Start"
+    assert ses_state["sesVisible"] and not ses_state["cntVisible"], "Session tab should be active by default for R&UE Start"
     assert [t["text"] for t in ses_state["tabs"]] == ["Session", "Contents"], (
         f"Unexpected session tabs: {ses_state['tabs']}"
     )
@@ -246,8 +226,6 @@ with sync_playwright() as p:
         assert tab["h"] >= 44, f"Session tab height < 44px: {tab}"
     assert ses_state["closeH"] >= 44, f"Close button height < 44px: {ses_state['closeH']}"
     assert pg.evaluate("document.getElementById('uePart').value") == "2", "Studio uePart is not 2"
-    pg.click("#sessionTabSessionBtn")
-    pg.wait_for_timeout(150)
     assert pg.evaluate("getComputedStyle(document.getElementById('studioMonA')).display !== 'none'"), (
         "Reading studio #studioMonA is not visible"
     )
@@ -429,29 +407,25 @@ with sync_playwright() as p:
     out["8_close_clean"] = after_close
 
     # 8b. Writing Part 1 & Listening Part 3 Contents also prioritize the active part.
-    pg.click("#practiceIntentByPart")
-    pg.wait_for_timeout(150)
-    pg.click("#partsList .step button[data-action='startPart'][data-i='15']")
-    pg.wait_for_timeout(200)
+    pg.click("#practicePartChooser button.part-row[data-action='startPart'][data-i='15']")
+    pg.wait_for_function("() => !document.getElementById('sessionWorkspace').hidden", timeout=5000)
     pg.click("#sessionTabContentsBtn")
-    pg.wait_for_timeout(200)
+    pg.wait_for_function("() => !document.getElementById('sessionTabContents').hidden", timeout=5000)
     w1_cnt = inspect_contents(pg)
     assert all(r["skill"] == "w" for r in w1_cnt["rows"]), "Writing Part 1 leaked other skills"
     assert_part_first_order(w1_cnt["rows"], "1", "Writing Part 1")
     pg.click("#sessionCloseBtn")
-    pg.wait_for_timeout(200)
+    pg.wait_for_function("() => document.getElementById('sessionWorkspace').hidden", timeout=5000)
 
-    pg.click("#practiceIntentByPart")
-    pg.wait_for_timeout(150)
-    pg.click("#partsList .step button[data-action='startPart'][data-i='9']")
-    pg.wait_for_timeout(200)
+    pg.click("#practicePartChooser button.part-row[data-action='startPart'][data-i='9']")
+    pg.wait_for_function("() => !document.getElementById('sessionWorkspace').hidden", timeout=5000)
     pg.click("#sessionTabContentsBtn")
-    pg.wait_for_timeout(200)
+    pg.wait_for_function("() => !document.getElementById('sessionTabContents').hidden", timeout=5000)
     l3_cnt = inspect_contents(pg)
     assert all(r["skill"] == "l" for r in l3_cnt["rows"]), "Listening Part 3 leaked other skills"
     assert_part_first_order(l3_cnt["rows"], "3", "Listening Part 3")
     pg.click("#sessionCloseBtn")
-    pg.wait_for_timeout(200)
+    pg.wait_for_function("() => document.getElementById('sessionWorkspace').hidden", timeout=5000)
     out["8b_writing_and_listening_part_order"] = {
         "writing_p1_first": w1_cnt["rows"][0]["name"],
         "writing_p1_count": w1_cnt["countText"],

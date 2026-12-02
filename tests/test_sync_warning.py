@@ -60,15 +60,17 @@ def main():
         check("state returns to ok", good["state"] == "ok", good["state"])
         check("topbar pill is hidden", good["pill"] == "none", good["pill"])
 
-        # The long-text inputs advertise the server's cap.
+        # The long-text inputs advertise the server's cap. Only the currently
+        # shipped field ids are checked (the old errDesc/errFix inputs were
+        # replaced by errDesc2/errFix2).
         caps = pg.evaluate("""() => {
-            const ids = ['ueRef','soloRef','soloErrDesc','wPrompt','errDesc','errFix','errDesc2','errFix2','iaText'];
+            const ids = ['ueRef','soloRef','soloErrDesc','wPrompt','errDesc2','errFix2','iaText'];
             const out = {};
             ids.forEach(id => { const el = document.getElementById(id); out[id] = el ? el.getAttribute('maxlength') : 'missing'; });
             return out;
         }""")
         print("maxlengths:", caps)
-        for fid in ["ueRef", "soloRef", "soloErrDesc", "wPrompt", "errDesc", "errFix", "errDesc2", "errFix2"]:
+        for fid in ["ueRef", "soloRef", "soloErrDesc", "wPrompt", "errDesc2", "errFix2"]:
             check(f"#{fid} maxlength 400", caps[fid] == "400", caps[fid])
         check("#iaText maxlength 4000", caps["iaText"] == "4000", caps["iaText"])
 
