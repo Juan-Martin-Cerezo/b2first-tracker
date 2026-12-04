@@ -25,6 +25,12 @@ const MOUTH_BASE_Y = 0.075;
 const MOUTH_DROP_Y = 0.008;
 const MOUTH_ATTACK_S = 0.06;
 const MOUTH_RELEASE_S = 0.13;
+const MOUTH_JAW_OPEN_RAD = 0.26;
+const MOUTH_UPPER_LIP_LIFT_Y = 0.0018;
+const MOUTH_UPPER_LIP_PUSH_Z = 0.0010;
+const MOUTH_LOWER_LIP_DROP_Y = 0.0016;
+const MOUTH_LOWER_LIP_PUSH_Z = 0.0040;
+const MOUTH_LIP_WIDEN_X = 0.10;
 const BLINK_MIN_S = 4.0;
 const BLINK_MAX_S = 5.0;
 const BLINK_HALF_S = 0.12;
@@ -2146,9 +2152,9 @@ function buildAvatar(cfg, sharedGeos, shadows, mobile) {
   mouthProxy.scale.y = MOUTH_BASE_SCALE;
   headGroup.add(mouthProxy);
 
-  // Hinged jaw pivot near TMJ so lower lip opens smoothly without squashing vermilion volume
-  const jawPivotY = 0.104 * fScale;
-  const jawPivotZ = -0.012 * fScale;
+  // Hinged jaw pivot so lower lip opens smoothly along the lower face without detaching onto the chin
+  const jawPivotY = 0.092 * fScale;
+  const jawPivotZ = -0.050 * fScale;
   const jawGroup = new THREE.Group();
   jawGroup.name = cfg.name + '_jaw';
   jawGroup.position.set(0, jawPivotY, jawPivotZ);
@@ -3003,6 +3009,8 @@ function buildAvatar(cfg, sharedGeos, shadows, mobile) {
   ownedGeos.push(upperLipGeo);
   const upperLipMesh = new THREE.Mesh(upperLipGeo, lipMat);
   upperLipMesh.name = cfg.name + '_face_lips';
+  upperLipMesh.userData.baseY = upperLipMesh.position.y;
+  upperLipMesh.userData.baseZ = upperLipMesh.position.z;
   headGroup.add(upperLipMesh);
 
   // 3d. Facial Mesh #4: Sculpted Lower Lip & Recessed Oral Cavity (_face_mouth inside jawGroup — TTS animated!)
@@ -3034,7 +3042,7 @@ function buildAvatar(cfg, sharedGeos, shadows, mobile) {
     // Recessed dark inner oral cavity (tucked well behind closed lips; revealed cleanly when jaw opens on TTS)
     {
       geo: new THREE.SphereGeometry(1, desktop ? 8 : 5, desktop ? 6 : 4),
-      matrix: makeMatrix(0, loLipY + 0.0020 * fScale, loLipZ + 0.0092 * fScale, 0, 0, 0, lipW * 0.62, 0.0046 * fScale, 0.0044 * fScale),
+      matrix: makeMatrix(0, loLipY + 0.0044 * fScale, loLipZ + (isFemale ? 0.0094 : 0.0080) * fScale, 0, 0, 0, lipW * 0.66, 0.0064 * fScale, 0.0044 * fScale),
       color: mouthCavityHex
     },
     // Subtle rounded lower teeth tucked strictly inside cavity (never poking corners out!)
@@ -3048,6 +3056,8 @@ function buildAvatar(cfg, sharedGeos, shadows, mobile) {
   ownedGeos.push(lowerLipGeo);
   const lowerLipMesh = new THREE.Mesh(lowerLipGeo, lipMat);
   lowerLipMesh.name = cfg.name + '_face_mouth';
+  lowerLipMesh.userData.baseY = lowerLipMesh.position.y;
+  lowerLipMesh.userData.baseZ = lowerLipMesh.position.z;
   jawGroup.add(lowerLipMesh);
 
   // 3e. Facial Mesh #5: Volumetric Shingled Eyebrows (_face_eyebrows — overlapping hair tufts, NEVER a box or zigzag!)
@@ -3604,6 +3614,8 @@ function buildAvatar(cfg, sharedGeos, shadows, mobile) {
     eyelidPivot,
     mouth: mouthProxy,
     jaw: jawGroup,
+    upperLipMesh,
+    lowerLipMesh,
     torso: torsoGroup,
     skinRig: null,
     mouthBaseY: mouthLocalY,
@@ -5672,6 +5684,33 @@ function updateLook(dt, nowMs) {
   return dollySettled && !lookDragging && !lookReturning && !stillMoving && (hasMaterial || !stillDisplaced);
 }
 
+function applyMouthPose(ud) {
+  if (!ud) return;
+  const open = ud.name === 'assessor' ? 0 : clamp(ud.mouthOpen || 0, 0, 1);
+  if (ud.mouth) {
+    ud.mouth.scale.y = MOUTH_BASE_SCALE + open * MOUTH_SCALE_GAIN;
+    ud.mouth.position.y = ud.mouthBaseY - open * MOUTH_DROP_Y;
+  }
+  if (ud.jaw) {
+    ud.jaw.rotation.x = -open * MOUTH_JAW_OPEN_RAD;
+  }
+  const widenX = 1 + open * MOUTH_LIP_WIDEN_X;
+  if (ud.upperLipMesh) {
+    const upBaseY = ud.upperLipMesh.userData ? (ud.upperLipMesh.userData.baseY || 0) : 0;
+    const upBaseZ = ud.upperLipMesh.userData ? (ud.upperLipMesh.userData.baseZ || 0) : 0;
+    ud.upperLipMesh.position.y = upBaseY + open * MOUTH_UPPER_LIP_LIFT_Y;
+    ud.upperLipMesh.position.z = upBaseZ - open * MOUTH_UPPER_LIP_PUSH_Z;
+    ud.upperLipMesh.scale.x = widenX;
+  }
+  if (ud.lowerLipMesh) {
+    const loBaseY = ud.lowerLipMesh.userData ? (ud.lowerLipMesh.userData.baseY || 0) : 0;
+    const loBaseZ = ud.lowerLipMesh.userData ? (ud.lowerLipMesh.userData.baseZ || 0) : 0;
+    ud.lowerLipMesh.position.y = loBaseY - open * MOUTH_LOWER_LIP_DROP_Y;
+    ud.lowerLipMesh.position.z = loBaseZ - open * MOUTH_LOWER_LIP_PUSH_Z;
+    ud.lowerLipMesh.scale.x = widenX;
+  }
+}
+
 function updateAvatars(dt, elapsedSec) {
   const calm = isReducedMotion();
   const focusRole = state.speakingRole || state.activeRole;
@@ -5784,16 +5823,15 @@ function updateAvatars(dt, elapsedSec) {
     // 3. Amplitude mouth-sync (assessor stays silent)
     if (ud.mouth) {
       const targetOpen = ud.name === state.speakingRole && ud.name !== 'assessor' ? ampTarget : 0;
-      if (dt > 0) {
+      if (ud.name === 'assessor') {
+        ud.mouthOpen = 0;
+      } else if (dt > 0) {
         const tau = targetOpen > ud.mouthOpen ? MOUTH_ATTACK_S : MOUTH_RELEASE_S;
-        ud.mouthOpen += (targetOpen - ud.mouthOpen) * Math.min(1, dt / tau);
+        const alpha = 1 - Math.exp(-dt / tau);
+        ud.mouthOpen += (targetOpen - ud.mouthOpen) * alpha;
         if (ud.mouthOpen < 0.001 && targetOpen === 0) ud.mouthOpen = 0;
       }
-      ud.mouth.scale.y = MOUTH_BASE_SCALE + ud.mouthOpen * MOUTH_SCALE_GAIN;
-      ud.mouth.position.y = ud.mouthBaseY - ud.mouthOpen * MOUTH_DROP_Y;
-      if (ud.jaw) {
-        ud.jaw.rotation.x = -ud.mouthOpen * 0.14;
-      }
+      applyMouthPose(ud);
       if (ud.mouthOpen > 0.001 || targetOpen > 0) {
         settled = false;
       }
@@ -6624,13 +6662,7 @@ function rebuildAvatarRole(role) {
     if (newUd.eyelidPivot) {
       newUd.eyelidPivot.rotation.x = EYELID_OPEN_X + (EYELID_CLOSED_X - EYELID_OPEN_X) * newUd.blink;
     }
-    if (newUd.mouth) {
-      newUd.mouth.scale.y = MOUTH_BASE_SCALE + newUd.mouthOpen * MOUTH_SCALE_GAIN;
-      newUd.mouth.position.y = newUd.mouthBaseY - newUd.mouthOpen * MOUTH_DROP_Y;
-    }
-    if (newUd.jaw) {
-      newUd.jaw.rotation.x = -newUd.mouthOpen * 0.14;
-    }
+    applyMouthPose(newUd);
     updateAvatarSkinPose(newUd, true);
   }
 
